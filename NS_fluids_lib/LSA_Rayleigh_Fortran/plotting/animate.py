@@ -64,7 +64,7 @@ def write_outputs(anim, stem, outdir, fps, dpi, make_gif=True,
 
 
 def animate_interface(profiles, t_hi, outdir, r_window=(0.825, 1.175),
-                      fps=20, dpi=110, stride=1):
+                      fps=20, dpi=200, html_dpi=150, stride=1):
     """The interface shape through the linear regime.
 
     The ordinate is fixed at the same limits as the static figure, so that the two are read on the same scale and the animation is not a differently scaled version of a figure the reader has already seen.
@@ -82,7 +82,8 @@ def animate_interface(profiles, t_hi, outdir, r_window=(0.825, 1.175),
     ax.set_ylabel(r"$r_{\mathrm{interface}}$")
     ax.set_xlim(0.0, float(wavelength))
     ax.set_ylim(*r_window)
-    title = ax.set_title("")
+    # The title is given representative text before the layout is computed. Set empty, tight_layout reserves no room for it, and every frame afterwards draws a title into space that does not exist, so the heading is clipped at the top of the figure. Matplotlib computes the layout once for an animation, not per frame, so the placeholder must be as wide and as tall as the widest frame will need.
+    title = ax.set_title(r"Interface shape    $t=00.00$    $a/r_0=0.0000$")
 
     def draw(frame):
         line.set_ydata(radii[frame])
@@ -91,16 +92,17 @@ def animate_interface(profiles, t_hi, outdir, r_window=(0.825, 1.175),
                        f"$a/r_0={amp:.4f}$")
         return line, title
 
+    fig.tight_layout()
     anim = animation.FuncAnimation(fig, draw, frames=len(times),
                                    interval=1000 / fps, blit=False)
-    fig.tight_layout()
     out = write_outputs(anim, "anim_interface", outdir, fps, dpi,
-                        html_dpi=max(dpi // 2, 60))
+                        html_dpi=html_dpi)
     plt.close(fig)
     return out, len(times)
 
 
-def animate_field(data, profiles, name, outdir, fps=8, dpi=110, r_limit=2.0):
+def animate_field(data, profiles, name, outdir, fps=8, dpi=200, html_dpi=150,
+                  r_limit=2.0):
     """A plotfile variable on the plane, with the interface over it.
 
     The colour scale is fixed across every frame, from the largest magnitude in the record. Rescaling per frame would make the early frames look as vigorous as the late ones and hide the growth the animation exists to show.
@@ -125,7 +127,7 @@ def animate_field(data, profiles, name, outdir, fps=8, dpi=110, r_limit=2.0):
                           extend="both")
     interface, = ax.plot(radii[0], profiles["z"], "-", color="k")
     fig.colorbar(contour, ax=ax, pad=0.03, label=label)
-    title = ax.set_title("")
+    title = ax.set_title(rf"{label}    $t=00.00$")
 
     def draw(frame):
         # A filled contour set cannot be updated in place, so the old one is removed and redrawn. With a few dozen frames this is fast enough and avoids the artefacts of reusing collections.
@@ -138,11 +140,11 @@ def animate_field(data, profiles, name, outdir, fps=8, dpi=110, r_limit=2.0):
         title.set_text(f"{label}    $t={times[frame]:.2f}$")
         return ()
 
+    fig.tight_layout()
     anim = animation.FuncAnimation(fig, draw, frames=len(times),
                                    interval=1000 / fps, blit=False)
-    fig.tight_layout()
     out = write_outputs(anim, f"anim_field_{name}", outdir, fps, dpi,
-                        html_dpi=max(dpi // 2, 60))
+                        html_dpi=html_dpi)
     plt.close(fig)
     return out, len(times)
 
@@ -160,7 +162,11 @@ def main(argv=None):
     ap.add_argument("--linear-bound", type=float, default=0.1,
                     dest="linear_bound")
     ap.add_argument("--fps", type=int, default=20)
-    ap.add_argument("--dpi", type=int, default=110)
+    ap.add_argument("--dpi", type=int, default=200,
+                    help="resolution of the GIF; raise for print quality")
+    ap.add_argument("--html-dpi", type=int, default=150, dest="html_dpi",
+                    help="resolution of the HTML frames; every frame is "
+                         "embedded, so this drives the file size")
     ap.add_argument("--stride", type=int, default=2,
                     help="keep every nth interface snapshot, for a lighter file")
     ap.add_argument("--r-min", type=float, default=0.825, dest="r_min")
@@ -187,7 +193,8 @@ def main(argv=None):
 
     out, n = animate_interface(profiles, t_hi, args.outdir,
                                r_window=(args.r_min, args.r_max),
-                               fps=args.fps, dpi=args.dpi, stride=args.stride)
+                               fps=args.fps, dpi=args.dpi,
+                               html_dpi=args.html_dpi, stride=args.stride)
     print(f"interface animation, {n} frames:")
     for path in out:
         print(f"    {path}")
@@ -209,7 +216,8 @@ def main(argv=None):
                   f"example\n    ./bin/dump_profiles <rundir> <wavelength> "
                   f"{args.bundle} {name} 60")
         out, n = animate_field(data, profiles, name, args.outdir,
-                               fps=max(args.fps // 2, 4), dpi=args.dpi)
+                               fps=max(args.fps // 2, 4), dpi=args.dpi,
+                               html_dpi=args.html_dpi)
         print(f"{name} animation, {n} frames:")
         for path in out:
             print(f"    {path}")
