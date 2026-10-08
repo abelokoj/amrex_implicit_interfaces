@@ -1,0 +1,7 @@
+# Python packages for the figure scripts in this folder. The Fortran tools themselves need no Python.
+# Install on a workstation with:  pip install -r plotting/requirements.txt
+# yt is needed only by the scripts that read plotfiles directly (nsmfp.py, dmd.py through plot_dmd.py and plot_mode_shape.py); the bundle and amplitude-record route used by plot_results.py, fit_records.py and make_report_figures.py works without it.
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.6
+yt>=4.1               # optional, see above

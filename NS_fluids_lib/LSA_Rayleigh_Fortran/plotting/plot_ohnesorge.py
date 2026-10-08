@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Growth rate over the wavenumber and Ohnesorge plane.
 
 The dispersion figure reports the growth rate along one line of the parameter space, at the single Ohnesorge number of the reference calculation. That is enough to validate a measurement but it says nothing about how the instability behaves as viscosity is varied, and a reader is entitled to ask whether the agreement found at Oh = 0.02 is characteristic or particular. This script extends the curve to a map.
@@ -112,7 +112,7 @@ def figure_contour(kr0, oh, growth, measured, outdir):
     ax.set_ylabel(r"$\mathrm{Oh}$")
     ax.set_xlim(float(kr0.min()), float(kr0.max()))
     ax.set_ylim(float(oh.min()), float(oh.max()))
-    # The filled contours would otherwise carry the global dashed grid across them.
+    # The house grid is off by default (pub_style.SHOW_GRID), but if it is switched back on the filled contours would carry the dashed grid across them, so it is suppressed here regardless.
     ax.grid(False)
     cm_both(ax)
     ax.legend(loc="upper left", framealpha=0.85)

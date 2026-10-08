@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Schematic of the twin-run architecture.
 
 The central methodological decision of this work is described in prose and drawn nowhere. NS-MFP as originally formulated adds a body force B_f = dQ/dt - F(Q) to hold the base state stationary, which requires modifying the solver. Here that body force is replaced by a second calculation: an unperturbed twin is advanced from the same initial condition under an identical discretisation, and the two solutions are differenced snapshot by snapshot, so the drift cancels to machine precision and the solver is used exactly as distributed.
@@ -132,7 +132,7 @@ def main(argv=None):
     os.makedirs(args.outdir, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(7.6, 5.0))
-    # The global dashed grid would run across a diagram that has no axes.
+    # The house grid is off by default (pub_style.SHOW_GRID); this keeps it off a diagram that has no axes if it is switched back on.
     ax.grid(False)
     draw(ax)
     fig.tight_layout()

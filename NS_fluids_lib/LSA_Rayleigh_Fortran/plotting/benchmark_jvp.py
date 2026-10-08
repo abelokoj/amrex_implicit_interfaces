@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Cost of a Jacobian-vector product, and what that buys.
 
 Describing the method as Jacobian-free states what it does not do. Measuring the cost of a Jacobian-vector product against the cost of forming and storing the Jacobian states what it gains, and turns an architectural description into a result. That comparison is the point of this script.
@@ -24,12 +24,10 @@ import sys
 import time
 
 import numpy as np
-import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import machine_info
-from pub_style import apply_style, savefig_all, cm_x, cm_both
 
 GUIDE_LW = 0.8
 
@@ -119,6 +117,13 @@ def figure_scaling(rows, provenance, outdir):
 
     The two are plotted together because the argument is comparative. The Jacobian-free cost grows roughly linearly in the degrees of freedom, since it is a fixed number of passes over the state; the explicit Jacobian grows as the square in storage alone, before any of its columns are computed. On logarithmic axes the difference is a difference of slope, which is the durable statement, rather than a ratio at one problem size, which is not.
     """
+    # Imported here rather than at module level so that the timing path, which is what runs on a compute node, does not pay for or depend on a plotting backend; only the figure needs matplotlib. pub_style imports pyplot itself, so it is deferred for the same reason and the style is installed here, immediately before the first figure is created.
+    import matplotlib.pyplot as plt
+    import pub_style
+    from pub_style import savefig_all
+
+    pub_style.apply_style()
+
     n_dof = np.array([r["n_dof"] for r in rows], dtype=float)
     t_dmd = np.array([r["t_dmd"] for r in rows], dtype=float)
     gib = np.array([r["jacobian_bytes"] for r in rows],
@@ -131,7 +136,9 @@ def figure_scaling(rows, provenance, outdir):
     ax1.loglog(n_dof, reference, "--", label=r"$O(n)$")
     ax1.set_xlabel("state-vector degrees of freedom $n$")
     ax1.set_ylabel("time (s)")
-    ax1.grid(which="both")
+    # Minor gridlines help on a log-log plot, but the house style now draws no grid; this follows the single switch in pub_style so the grid returns here too when SHOW_GRID is set True.
+    if pub_style.SHOW_GRID:
+        ax1.grid(which="both")
     ax1.legend()
     # Both axes are logarithmic and therefore take no tick formatter.
 
@@ -142,7 +149,8 @@ def figure_scaling(rows, provenance, outdir):
         ax2.text(n_dof[0], limit * 1.25, name, fontsize=7, color="0.35")
     ax2.set_xlabel("state-vector degrees of freedom $n$")
     ax2.set_ylabel("storage (GiB)")
-    ax2.grid(which="both")
+    if pub_style.SHOW_GRID:
+        ax2.grid(which="both")
     ax2.legend(loc="lower right")
 
     fig.suptitle("Cost of the Jacobian-free path against an explicit Jacobian",
@@ -176,7 +184,6 @@ def main(argv=None):
     ap.add_argument("--outdir", default="figures")
     args = ap.parse_args(argv)
 
-    apply_style()
     os.makedirs(args.outdir, exist_ok=True)
 
     provenance = machine_info.collect(solver_path=args.solver_path)

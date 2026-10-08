@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """The extracted mode shape against the analytic eigenfunction.
 
 Recovering the growth rate shows that the method measures a rate. Recovering the mode shape shows that it measures the mode, which is a stronger claim and a different one: a scalar can agree by coincidence or by compensating errors, whereas a radial profile agreeing point by point across the column cannot. For a study whose contribution is methodological this is the closer of the two arguments, and it is the figure a committee is most likely to ask for when told that a decomposition extracts eigenpairs.

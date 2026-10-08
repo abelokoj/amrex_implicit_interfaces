@@ -24,12 +24,16 @@ from __future__ import annotations
 
 import numpy as np
 
-#: Residual transient, as a fraction of the asymptote, that the fit window is required to open below. One per cent is a deliberate compromise rather than an ideal. Demanding less pushes the opening of the window towards the end of the record and leaves too few samples to fit, and the resulting narrow window trades a transient bias for a sampling one; demanding more admits contamination that the fit averages straight into the answer. At one per cent the bias on the fitted rate is a few tenths of a per cent, which is below the discretisation error at every resolution used here, so the measurement is limited by the mesh rather than by the window.
-DEFAULT_TOLERANCE = 1.0e-2
+#: Fraction of the asymptote below which the remaining transient is deemed negligible. One part in a thousand is a tenth of the precision to which a growth rate is usually quoted, so a run meeting it is not limited by its length.
+DEFAULT_TOLERANCE = 1.0e-3
 
 
 #: Amplitude, as a fraction of the column radius, beyond which the linear description is not claimed to hold. The proportionality test in this study holds to about a tenth of the radius; past that the second-order term is no longer negligible, harmonics appear, and the mean radius drifts.
 LINEAR_BOUND = 0.1
+
+
+#: Fraction of the linear part of a record discarded as startup transient before a growth rate is fitted. This is the one default shared by every script that fits a rate (fit_records.py, plot_dispersion_sweep.py, plot_results.py, make_report_figures.py), so that a rate quoted in a table and the same rate drawn in a figure come from the same window. Before it was shared the scripts used 0.5, 0.45, a one-sided half of the whole record and a hard-coded t = 4.5, and the same record gave four different numbers. Half the linear part is kept because the fit_records documentation and the archived measurement both describe discarding the first half.
+DEFAULT_KEEP = 0.5
 
 
 def linear_end(times, amplitudes, r0=1.0, bound=LINEAR_BOUND):
@@ -54,37 +58,62 @@ def linear_end(times, amplitudes, r0=1.0, bound=LINEAR_BOUND):
 
 
 def select_window(times, amplitudes, r0=1.0, bound=LINEAR_BOUND,
-                  keep=0.45, width=0.8, tolerance=DEFAULT_TOLERANCE):
+                  keep=DEFAULT_KEEP, width=0.8):
     """Fit window bounded on both sides: after the transient, before nonlinearity.
 
-    The upper bound comes from `linear_end`. The lower bound is set from the measured decay of the transient wherever that can be fitted, and only otherwise from a fixed fraction of the linear record.
+    The upper bound comes from `linear_end`. The lower bound is placed a fixed fraction of the way through the *linear* part of the record rather than of the whole record, which is the distinction that matters: a calculation carried three times further than linearity permits has a fixed fraction of its record sitting deep in the nonlinear regime, and a window defined against the record length lands there.
 
-    That distinction is the difference between a rate biased by a per cent and one biased by three. A least-squares fit over a window returns something close to the average growth rate across it, so a window that opens while the transient still contributes several per cent carries that contamination into the answer no matter how well the run has settled by the time it ends. Choosing the opening time from the fitted decay, as the instant at which the residual transient falls below the tolerance, makes the bias on the fitted rate comparable to the tolerance rather than to the transient at the start of the window.
+    The window is returned together with a flag saying whether it is wide enough to fit over. A narrow window is not a failure of this function; it means the perturbation amplitude was too large for the transient to decay before nonlinearity arrived, and the remedy is a smaller amplitude rather than a longer run.
+    """
+    times = np.asarray(times, dtype=float)
+    t_hi, reached = linear_end(times, amplitudes, r0=r0, bound=bound)
+    t_start = float(times[0])
+    t_lo = t_start + keep * (t_hi - t_start)
+    wide_enough = (t_hi - t_lo) >= 2.0 * width
+    return t_lo, t_hi, reached, wide_enough
 
-    Where the two bounds leave too few samples, the window is widened back towards the fraction rule rather than returned empty, and the caller is told by `wide_enough` that the result carries more transient than requested.
+
+def choose_window(times, amplitudes, r0=1.0, bound=LINEAR_BOUND,
+                  keep=DEFAULT_KEEP, width=0.8, t_min=None, min_samples=3):
+    """The fit window every script uses, with an explicit fallback and a warning.
+
+    This wraps `select_window` so that the scripts share not only the rule but also what happens when the rule fails, which is where they used to diverge silently. An explicit `t_min` replaces the lower bound only; the upper bound stays at the end of the linear part, since no explicit choice of start time makes a fit across break-up meaningful.
+
+    Returns (t_lo, t_hi, nonlinear_reached, warning). The warning is an empty string when the window is sound; otherwise it says what was wrong and which fallback was taken, and the caller is expected to print it beside the rate rather than discard it, because a rate from a fallback window is a weaker measurement and the reader must be told so.
     """
     times = np.asarray(times, dtype=float)
     amplitudes = np.asarray(amplitudes, dtype=float)
-    t_hi, reached = linear_end(times, amplitudes, r0=r0, bound=bound)
-    t_start = float(times[0])
+    t_lo, t_hi, reached, wide = select_window(times, amplitudes, r0=r0,
+                                              bound=bound, keep=keep,
+                                              width=width)
+    t_start, t_end = float(times[0]), float(times[-1])
+    if t_min is not None:
+        t_lo = float(t_min)
 
-    # The fraction rule is the fallback, and also the floor: the transient rule must not open the window earlier than this, only later.
-    t_lo = t_start + keep * (t_hi - t_start)
+    if reached and t_hi <= t_start:
+        # No sample is linear, so there is no two-sided window at all. The older one-sided rule over the whole record is used so that a number is still produced for inspection, and the warning says plainly that it is not a linear growth rate.
+        t_lo = t_min if t_min is not None else t_start + keep * (t_end - t_start)
+        t_hi = t_end
+        return t_lo, t_hi, reached, (
+            f"no linear part (amplitude > {bound:g} r0 from the first sample); "
+            f"fell back to the one-sided window t >= {t_lo:.2f} over the whole "
+            "record, which is NOT a linear growth rate")
 
-    linear = times <= t_hi
-    fit = fit_amplitude_model(times[linear], amplitudes[linear])
-    if fit is not None and fit["beta"] > 0.0 and fit["sigma_inf"] > 0.0:
-        # Residual transient relative to the asymptote is (A/sigma_inf) exp(-beta t); invert for the instant at which it falls below the tolerance.
-        ratio = fit["amp"] / fit["sigma_inf"]
-        if ratio > tolerance:
-            t_settled = float(np.log(ratio / tolerance) / fit["beta"])
-            t_lo = max(t_lo, min(t_settled, t_hi))
-
-    wide_enough = (t_hi - t_lo) >= 2.0 * width
-    if not wide_enough:
-        # Too narrow to fit over, so the window is widened back; the flag records that the answer carries more transient than the tolerance allows.
-        t_lo = min(t_lo, max(t_start, t_hi - 2.0 * width))
-    return t_lo, t_hi, reached, wide_enough
+    usable = ((times >= t_lo) & (times <= t_hi) & np.isfinite(amplitudes)
+              & (amplitudes > 0.0))
+    if usable.sum() < min_samples:
+        # Too few samples between the bounds to fit a line with any confidence. The whole linear part is used instead, which includes transient and therefore biases the rate low, and the warning says so.
+        t_lo = t_start
+        return t_lo, t_hi, reached, (
+            f"fewer than {min_samples} samples in the window; fell back to "
+            f"the whole linear part {t_start:.2f} <= t <= {t_hi:.2f}, which "
+            "includes the startup transient and biases the rate low")
+    if not wide:
+        return t_lo, t_hi, reached, (
+            f"window {t_lo:.2f} <= t <= {t_hi:.2f} is narrower than "
+            f"{2.0 * width:g}; the transient may not have decayed before "
+            "nonlinearity, so reduce eps rather than lengthen the run")
+    return t_lo, t_hi, reached, ""
 
 
 def local_growth_rate(times, amplitudes, width, n_windows=8):
@@ -124,73 +153,35 @@ def fit_approach(centres, rates):
     if centres.size < 4:
         return None
 
-    def model(t, sigma_inf, amp, beta):
-        return sigma_inf - amp * np.exp(-beta * t)
+    # The fit is made in time measured from the first window centre rather than in absolute time. In absolute time the amplitude parameter is the transient extrapolated back to t = 0, which for a window starting at t = 5 with beta = 1 is e^5 times larger than anything in the data and strongly correlated with beta, so the least-squares problem is badly conditioned and the starting guess below means nothing. Shifted, the amplitude is the transient at the first centre, of the order of the observed rise.
+    t_ref = float(centres[0])
+    shifted = centres - t_ref
 
-    # The starting guess matters: the asymptote is at least the largest observed rate, the transient amplitude is roughly the range covered, and the decay rate is of order the reciprocal of the record length.
-    guess = [float(rates.max()) * 1.05,
-             float(rates.max() - rates.min()),
-             # ndarray.ptp was removed in NumPy 2; the free function is the portable spelling.
+    def model(s, sigma_inf, amp, beta):
+        return sigma_inf - amp * np.exp(-beta * s)
+
+    # The starting guess matters, and it must allow for either direction of approach. A rate rising to its plateau has its asymptote just above the last estimate and a positive amplitude; a rate falling to it from above has its asymptote just below and a negative amplitude. The earlier guess assumed the rising case only, so an approach from above never converged and was reported as unfittable. The amplitude at the first centre follows from the model at s = 0, sigma = sigma_inf - A, and the decay rate is of order the reciprocal of the record length.
+    # ndarray.ptp was removed in NumPy 2; the free function is the portable spelling.
+    span = float(np.ptp(rates))
+    direction = 1.0 if rates[-1] >= rates[0] else -1.0
+    sigma_guess = float(rates[-1]) + direction * 0.05 * max(span, 1e-12)
+    guess = [sigma_guess,
+             sigma_guess - float(rates[0]),
              1.0 / max(float(np.ptp(centres)), 1.0)]
     try:
-        params, _ = curve_fit(model, centres, rates, p0=guess, maxfev=20000)
+        params, _ = curve_fit(model, shifted, rates, p0=guess, maxfev=20000)
     except (RuntimeError, ValueError):
         return None
 
-    sigma_inf, amp, beta = (float(v) for v in params)
+    sigma_inf, amp_ref, beta = (float(v) for v in params)
     if beta <= 0.0 or not np.isfinite(sigma_inf):
         # A non-positive decay rate means the model has fitted a growing transient, which is not the situation this diagnostic describes.
         return None
-    return sigma_inf, amp, beta
-
-
-
-def fit_amplitude_model(times, amplitudes, sigma_max=None):
-    """Fit the transient model to the amplitude record itself.
-
-    Integrating d(log a)/dt = sigma_inf - A exp(-beta t) gives
-
-        log a(t) = log a_0 + sigma_inf t - (A/beta)(1 - exp(-beta t)),
-
-    which is fitted here to every sample in the linear window. That is a better estimator than fitting the same model to a handful of sliding-window growth rates, and the difference is not cosmetic. Each sliding-window rate is itself a fit, so using eight of them discards all but eight numbers from a record of several dozen, and the differencing that produces them amplifies noise. Fitted to the amplitudes directly, the same three physical parameters are constrained by every sample, and the extrapolation is correspondingly better conditioned.
-
-    This matters most in exactly the case that motivated it: a window short enough that the local growth rate has not flattened. Fitted to the rates, the model then extrapolated to values above the inviscid limit, which is impossible. Fitted to the amplitudes it does not.
-
-    `sigma_max` is the largest physically admissible rate, normally the inviscid one, since viscosity can only retard a capillary instability. It is not imposed on the fit but is used to judge the result: an estimate above it is returned with `physical` false, because a bound violated is evidence that the extrapolation has failed rather than something to be silently clipped.
-    """
-    from scipy.optimize import curve_fit
-
-    times = np.asarray(times, dtype=float)
-    amplitudes = np.asarray(amplitudes, dtype=float)
-    good = np.isfinite(amplitudes) & (amplitudes > 0.0)
-    if good.sum() < 8:
+    # Converted back to the absolute-time amplitude A of sigma_inf - A exp(-beta t), so that the returned parameters keep the meaning stated in the module docstring and residual_transient and required_time can still be evaluated at absolute times.
+    amp = amp_ref * np.exp(beta * t_ref)
+    if not np.isfinite(amp):
         return None
-    t, y = times[good], np.log(amplitudes[good])
-
-    def model(tt, log_a0, sigma_inf, amp, beta):
-        return log_a0 + sigma_inf * tt - (amp / beta) * (1.0 - np.exp(-beta * tt))
-
-    # A straight line through the later half gives the scale of the rate, and the shortfall at early times gives the scale of the transient.
-    half = t > 0.5 * (t[0] + t[-1])
-    slope_guess = np.polyfit(t[half], y[half], 1)[0] if half.sum() > 2 else 0.3
-    guess = [float(y[0]), float(slope_guess), float(max(slope_guess, 0.1)),
-             1.0 / max(float(np.ptp(t)), 1.0)]
-    try:
-        params, _ = curve_fit(model, t, y, p0=guess, maxfev=40000,
-                              bounds=([-np.inf, 0.0, 0.0, 1e-3],
-                                      [np.inf, np.inf, np.inf, 50.0]))
-    except (RuntimeError, ValueError):
-        return None
-
-    log_a0, sigma_inf, amp, beta = (float(v) for v in params)
-    residual = y - model(t, *params)
-    ss_res = float(np.sum(residual ** 2))
-    ss_tot = float(np.sum((y - y.mean()) ** 2))
-    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
-
-    physical = True if sigma_max is None else sigma_inf <= sigma_max * 1.001
-    return {"sigma_inf": sigma_inf, "amp": amp, "beta": beta,
-            "log_a0": log_a0, "r2": r2, "physical": physical}
+    return sigma_inf, float(amp), beta
 
 
 def residual_transient(amp, beta, t_end):
@@ -201,17 +192,16 @@ def residual_transient(amp, beta, t_end):
 def required_time(amp, beta, sigma_inf, tolerance=DEFAULT_TOLERANCE):
     """Time at which the remaining transient falls below a tolerance.
 
-    Obtained by inverting A exp(-beta t) = tolerance . sigma_inf.
+    Obtained by inverting |A| exp(-beta t) = tolerance . |sigma_inf|. The magnitude of A is used because a negative A is a rate approaching its plateau from above, which is as much a transient as an approach from below and decays at the same rate; returning NaN for it, as this once did, hid the run length such a case needs.
     """
     target = tolerance * abs(sigma_inf)
-    if target <= 0.0 or amp <= 0.0:
+    if target <= 0.0 or amp == 0.0 or not np.isfinite(amp):
         return float("nan")
-    return float(np.log(amp / target) / beta)
+    return float(np.log(abs(amp) / target) / beta)
 
 
 def assess(times, amplitudes, width=0.8, tolerance=DEFAULT_TOLERANCE,
-           sigma_reference=None, r0=1.0, bound=LINEAR_BOUND,
-           sigma_max=None):
+           sigma_reference=None, r0=1.0, bound=LINEAR_BOUND):
     """Full diagnosis of whether a record is long enough to quote a rate.
 
     The returned dictionary carries `settled`, which is the answer to the question the caller is really asking. Everything else supports it: the local rate curve for plotting, the fitted asymptote, the bias remaining in the record, and the run length that would remove it.
@@ -265,15 +255,7 @@ def assess(times, amplitudes, width=0.8, tolerance=DEFAULT_TOLERANCE,
     result["last_increment"] = last_step
     result["total_rise"] = total_rise
 
-    # Fitted to the amplitudes, which uses every sample; the rate-curve fit is kept only as a fallback for a record too short for the four-parameter form.
-    direct = fit_amplitude_model(times_lin, amps_lin, sigma_max=sigma_max)
-    if direct is not None:
-        fit = (direct["sigma_inf"], direct["amp"], direct["beta"])
-        result["model_r2"] = direct["r2"]
-        result["physical"] = direct["physical"]
-    else:
-        fit = fit_approach(centres, rates)
-        result["physical"] = True
+    fit = fit_approach(centres, rates)
     if fit is None:
         result["message"] = ("the approach to a plateau could not be fitted; "
                              "inspect the local growth rate by eye")
@@ -290,21 +272,9 @@ def assess(times, amplitudes, width=0.8, tolerance=DEFAULT_TOLERANCE,
         "residual": residual,
         "relative_bias": residual / abs(sigma_inf) if sigma_inf else np.nan,
         "t_required": required_time(amp, beta, sigma_inf, tolerance),
-        "settled": residual / abs(sigma_inf) < tolerance if sigma_inf else False,
+        # The magnitude of the residual is compared, not its signed value. A rate approaching its plateau from above has a negative fitted amplitude, hence a negative residual, which a signed comparison would always pass however large the remaining transient. The relative bias above keeps its sign, since the direction of the bias is worth reporting.
+        "settled": abs(residual) / abs(sigma_inf) < tolerance if sigma_inf else False,
     })
-
-    if not result.get("physical", True):
-        # An estimate above the inviscid bound is not a result to be clipped; it means the window is too short to support the extrapolation at all.
-        result["settled"] = False
-        result["message"] = (
-            f"THE CORRECTION IS NOT TRUSTWORTHY. The extrapolated rate, "
-            f"{result['sigma_inf']:.4f}, exceeds the inviscid bound of "
-            f"{sigma_max:.4f}, which no viscous flow can. The linear window "
-            f"is too short to constrain the extrapolation. Reduce eps so that "
-            f"the amplitude stays below {bound:g} r0 until about t = "
-            f"{result['t_required']:.1f}, and quote the direct fit rather "
-            f"than this correction in the meantime.")
-        return result
 
     if result["settled"]:
         note = ""

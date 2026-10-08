@@ -1,0 +1,11 @@
+# =====================================================================
+# campaign_longbox.txt -- OPTIONAL: the long domain of run2d/inputs.growthrate.LSA.
+# =====================================================================
+# r in [0, 9], z in [0, 72]: eight wavelengths of lambda = 9 (k r0 = 2 pi / 9 = 0.698131701), at the study's 8 cells per radius (72 x 576 cells). The deck generator does this with --rmax 9 --n-waves 8. It tests whether the growth rate and the DMD spectrum change when the box holds many wavelengths and the outer wall is far away.
+#
+# Note: the solver's initial condition (probtype 41) imposes a single sine of wavelength ns.yblob, so this run still excites one wavenumber. The broadband disturbance of dissertation section 5.8 (several wavenumbers from one run) needs a new initial condition in the solver's PROB.F90, which this code does not provide.
+#
+# Cost: about 40 000 cells and 3 400 steps at 8 cells/r0; see scripts/estimate_cost.sh campaign_longbox.txt 32.
+# =====================================================================
+lb072_08        0.698131701   2.5e-3   8   9.0   4.3   160   --n-waves 8
+lb072_08.base   0.698131701   0        8   9.0   4.3   160   --n-waves 8

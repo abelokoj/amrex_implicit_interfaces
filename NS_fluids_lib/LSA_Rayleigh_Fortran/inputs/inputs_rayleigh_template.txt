@@ -34,7 +34,7 @@ stop_time = @STOP_TIME@
 # something the domain truncates.
 geometry.coord_sys   = 1
 geometry.prob_lo     = 0.0 0.0
-geometry.prob_hi     = @RMAX@ @LAMBDA@
+geometry.prob_hi     = @RMAX@ @ZLEN@
 geometry.is_periodic = 0 1
 
 # ---------------- discretisation -------------------------------------

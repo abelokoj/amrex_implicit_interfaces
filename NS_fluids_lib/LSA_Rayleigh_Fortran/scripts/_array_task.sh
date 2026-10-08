@@ -20,9 +20,12 @@ status=0
 
 # Load the toolchain the solver was built with. A solver built against one MPI implementation and launched under another fails at run time rather than at link time, so these must match what 'module list' reported on the node where the solver was compiled.
 # The module names are those confirmed on the login node with 'module avail'. They must match what was loaded when the solver was compiled, since a solver built against one MPI and launched under another fails at run time rather than at link time. Drop the version suffix to take the current default.
+# Lmod's shell functions read variables that may be unset, which aborts under set -u, so nounset is lifted for the module commands only.
+set +u
 module purge
 module load gnu/13
 module load openmpi
+set -u
 
 mkdir -p runs/array
 
@@ -41,7 +44,7 @@ echo "case: $LINE"
 echo "started $(date)"
 
 # The analysis tools are NOT built here. Every task of the array shares one working directory, so concurrent builds would each delete and rewrite bin/ and build/ while the other tasks were executing those same binaries. scripts/submit_hpc_array.sh builds once before submitting; this only checks the result.
-for prog in make_inputs run_lsa dump_amplitude; do
+for prog in make_inputs run_lsa dump_amplitude dump_profiles; do
   if [[ ! -x "bin/$prog" ]]; then
     echo "error: bin/$prog is missing. Run 'make' once before submitting; do not build inside an array task." >&2
     exit 1

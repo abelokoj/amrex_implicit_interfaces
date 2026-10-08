@@ -22,6 +22,7 @@
 module nsmfp_mod
    use, intrinsic :: iso_fortran_env, only: dp => real64
    use plotfile_mod
+   use util_mod, only: fit_log_linear, cell_centres
    implicit none
    private
 
@@ -35,10 +36,10 @@ contains
    !>
    !> Snapshots are paired strictly by STEP NUMBER, so a plotfile missing on one side cannot silently shift the pairing.
    !>
-   !> @param pert_dir, base_dir  directories holding the twin runs' plt* output @param fields   component names forming the state vector @param skip     discard this many leading snapshots (shed the transient) @param stride   use every stride-th snapshot @param maxsnap  cap on retained snapshots (<= 0 for no cap) @param X        (n_space, n_snap) subspace, allocated here @param times    snapshot times @param dt       uniform sampling interval @param ierr     0 on success
+   !> @param pert_dir, base_dir  directories holding the twin runs' plt* output @param fields   component names forming the state vector @param skip     discard this many leading snapshots (shed the transient) @param stride   use every stride-th snapshot @param maxsnap  cap on retained snapshots (<= 0 for no cap) @param X        (n_space, n_snap) subspace, allocated here @param times    snapshot times @param dt       uniform sampling interval @param ierr     0 on success @param weight   'none' (default) or 'volume': with 'volume' every row is multiplied by sqrt(r) at its cell centre, so that the Euclidean inner product of the snapshot matrix becomes the axisymmetric volume integral (the factor 2 pi dr dz is constant and dropped). The unweighted norm counts a cell near the axis as much as one at the outer wall, although it holds far less fluid; the old report noted that it therefore should not be called an energy, and dissertation section 4.4.3 makes the choice of inner product explicit. Exact DMD eigenvalues are unchanged by an invertible row scaling; what changes is which directions the rank truncation keeps. @param grid  if present, returns nx, ny and ncomp of the plotfiles, so that a mode vector can be reshaped into fields @param domain  if present, returns prob_lo(1:2) and prob_hi(1:2)
    subroutine build_snapshot_matrix(pert_dir, base_dir, fields, skip, stride, &
                                     maxsnap, X, times, dt, ierr, verbose, &
-                                    prefix)
+                                    prefix, weight, grid, domain)
       character(len=*), intent(in) :: pert_dir, base_dir
       character(len=*), intent(in) :: fields(:)
       integer, intent(in) :: skip, stride, maxsnap
@@ -48,22 +49,39 @@ contains
       logical, intent(in), optional :: verbose
       !> Plotfile directory prefix.  The solver does NOT honour amr.plot_file: with ns.visual_nddata_format=1 it writes nddataPLT00000023 (and MOF_PLT*), not plt00023.  Confirmed by running the solver.  Default therefore is 'nddataPLT'.
       character(len=*), intent(in), optional :: prefix
+      character(len=*), intent(in), optional :: weight
+      integer, intent(out), optional :: grid(3)
+      real(dp), intent(out), optional :: domain(4)
 
       character(len=MAX_NAME), allocatable :: ppaths(:), bpaths(:)
+      real(dp), allocatable :: rc(:), w(:)
+      logical :: weighted
       integer :: np, nb, i, j, k, n_pair, n_use, nsp, idx
       integer, allocatable :: pidx(:), bidx(:)
       type(plotfile_t) :: pa, pb
       character(len=256) :: msg
       logical :: verb
       real(dp) :: nrm
-      character(len=32) :: pfx
+      character(len=64) :: pfx
 
       verb = .false.
       if (present(verbose)) verb = verbose
+      weighted = .false.
+      if (present(weight)) then
+         select case (trim(weight))
+         case ('', 'none'); weighted = .false.
+         case ('volume');   weighted = .true.
+         case default
+            ierr = 7; return                 ! unknown weight
+         end select
+      end if
       pfx = 'nddataPLT'
       if (present(prefix)) pfx = prefix
       ierr = 0
       dt = 0.0_dp
+      if (skip < 0 .or. stride < 1) then
+         ierr = 6; return                    ! skip must be >= 0, stride >= 1
+      end if
 
       call find_plotfiles(pert_dir, ppaths, np, trim(pfx))
       call find_plotfiles(base_dir, bpaths, nb, trim(pfx))
@@ -122,12 +140,26 @@ contains
          end if
 
          nsp = pa%nx * pa%ny * pa%ncomp
-         if (.not. allocated(X)) allocate(X(nsp, n_use))
+         if (.not. allocated(X)) then
+            allocate(X(nsp, n_use))
+            if (present(grid)) grid = [pa%nx, pa%ny, pa%ncomp]
+            if (present(domain)) domain = [pa%prob_lo, pa%prob_hi]
+            if (weighted) then
+               ! sqrt(r) per row, r constant along each z column of a component
+               allocate(rc(pa%nx), w(pa%nx * pa%ny))
+               call cell_centres(pa%prob_lo(1), pa%prob_hi(1), pa%nx, rc)
+               do j = 1, pa%ny
+                  w((j-1)*pa%nx+1:j*pa%nx) = sqrt(max(rc, 0.0_dp))
+               end do
+            end if
+         end if
 
          idx = 0
          do j = 1, pa%ncomp
             X(idx+1:idx+pa%nx*pa%ny, k) = &
                reshape(pa%data(:,:,j) - pb%data(:,:,j), [pa%nx*pa%ny])
+            if (weighted) X(idx+1:idx+pa%nx*pa%ny, k) = &
+               X(idx+1:idx+pa%nx*pa%ny, k) * w
             idx = idx + pa%nx * pa%ny
          end do
          times(k) = pa%time
@@ -197,7 +229,7 @@ contains
 
    !> Least-squares slope of log|Q'| versus t over an optional window.
    !>
-   !> A poor r^2 usually means the window still contains the initial transient, or that nonlinearity has set in at the late end.
+   !> A poor r^2 usually means the window still contains the initial transient, or that nonlinearity has set in at the late end. t_min and t_max may each be util_mod's UNSET (-huge) to leave that side open; a set t_max at or below a set t_min is reported as ierr = 21 rather than silently ignored. The fit itself is util_mod::fit_log_linear, shared with the interface-amplitude fit so that the two cannot drift apart. At least two samples are required.
    subroutine fit_exponential_growth(times, norms, t_min, t_max, &
                                      slope, intercept, r2, ierr)
       real(dp), intent(in) :: times(:), norms(:)
@@ -205,45 +237,8 @@ contains
       real(dp), intent(out) :: slope, intercept, r2
       integer, intent(out) :: ierr
 
-      integer :: i, n, m
-      real(dp) :: st, sy, stt, sty, t, y, ybar, ssres, sstot, pred
-
-      ierr = 0
-      n = size(times)
-      m = 0
-      st = 0; sy = 0; stt = 0; sty = 0
-      do i = 1, n
-         if (norms(i) <= 0.0_dp) cycle
-         if (times(i) < t_min) cycle
-         if (t_max > t_min .and. times(i) > t_max) cycle
-         t = times(i); y = log(norms(i))
-         m = m + 1
-         st = st + t; sy = sy + y
-         stt = stt + t*t; sty = sty + t*y
-      end do
-      if (m < 2) then
-         ierr = 20; slope = 0; intercept = 0; r2 = 0; return
-      end if
-
-      slope = (real(m,dp)*sty - st*sy) / (real(m,dp)*stt - st*st)
-      intercept = (sy - slope*st) / real(m,dp)
-
-      ybar = sy / real(m,dp)
-      ssres = 0; sstot = 0
-      do i = 1, n
-         if (norms(i) <= 0.0_dp) cycle
-         if (times(i) < t_min) cycle
-         if (t_max > t_min .and. times(i) > t_max) cycle
-         y = log(norms(i))
-         pred = slope*times(i) + intercept
-         ssres = ssres + (y - pred)**2
-         sstot = sstot + (y - ybar)**2
-      end do
-      if (sstot > 0.0_dp) then
-         r2 = 1.0_dp - ssres/sstot
-      else
-         r2 = 0.0_dp
-      end if
+      call fit_log_linear(times, norms, t_min, t_max, 2, slope, intercept, &
+                          r2, ierr)
    end subroutine fit_exponential_growth
 
 end module nsmfp_mod

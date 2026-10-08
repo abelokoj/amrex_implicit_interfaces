@@ -10,6 +10,7 @@
 program make_inputs
    use make_inputs_mod
    use dispersion_mod, only: dp
+   use util_mod, only: nice, read_real, read_int, parse_real_list
    implicit none
 
    character(len=32)  :: cmd
@@ -28,7 +29,8 @@ program make_inputs
       stop 1
    end if
 
-   call execute_command_line('mkdir -p ' // trim(outdir))
+   ! Quoted so that an output directory containing a space is created as one directory.
+   call execute_command_line("mkdir -p '" // trim(outdir) // "'")
    ndeck = 0
    total_steps = 0
 
@@ -85,7 +87,8 @@ contains
       if (is_base) then
          path = trim(outdir) // '/inputs.k' // trim(tag_k) // '.base'
       else
-         write(tag_e,'(a)') trim(nice(eps))
+         ! Named from the amplitude actually used, which differs from the --eps value when --eps-cells is given.
+         write(tag_e,'(a)') trim(nice(p%eps))
          path = trim(outdir) // '/inputs.k' // trim(tag_k) // &
                 '.eps' // trim(tag_e)
       end if
@@ -102,32 +105,6 @@ contains
       total_steps = total_steps + p%max_step
    end subroutine emit
 
-   !> Compact decimal text for filenames: 0.7 -> "0.7", 1e-3 -> "0.001". Avoids the exponent notation g0 produces, so generated filenames match the Python tree's and stay easy to type on the command line.
-   function nice(x) result(s)
-      real(dp), intent(in) :: x
-      character(len=64) :: s
-      character(len=64) :: t
-      integer :: i, n
-
-      if (x == 0.0_dp) then
-         s = '0'
-         return
-      end if
-      write(t, '(f24.10)') x
-      t = adjustl(t)
-      n = len_trim(t)
-      ! strip trailing zeros, then a trailing decimal point
-      do i = n, 1, -1
-         if (t(i:i) /= '0') exit
-         t(i:i) = ' '
-      end do
-      n = len_trim(t)
-      if (n > 0) then
-         if (t(n:n) == '.') t(n:n) = ' '
-      end if
-      s = trim(t)
-   end function nice
-
    subroutine usage()
       write(*,'(a)') 'usage: make_inputs <single|sweep-eps|sweep-k> [options]'
       write(*,'(a)') '  --kr0 V[,V...]      wavenumber(s) k*r0'
@@ -137,9 +114,11 @@ contains
       write(*,'(a)') '  --rmax V            domain radius (default 4 r0)'
       write(*,'(a)') '  --cells-per-r0 N    radial resolution (default 32)'
       write(*,'(a)') '  --sigma V --rho-l V --rho-g V --mu-l V --mu-g V'
-      write(*,'(a)') '  --n-periods V       e-folding times (default 6)'
+      write(*,'(a)') '  --n-periods V       e-folding times (default 5)'
       write(*,'(a)') '  --snapshots N       target plotfile count'
       write(*,'(a)') '  --safety V          fraction of capillary dt limit'
+      write(*,'(a)') '  --n-waves N         wavelengths in the axial box (default 1)'
+      write(*,'(a)') '  --eps-cells C       perturbed eps = C * dr (overrides --eps)'
    end subroutine usage
 
    subroutine parse_args(cmd, outdir, template, kl, nk, el, ne, p, ierr)
@@ -170,10 +149,10 @@ contains
          select case (trim(a))
          case ('--kr0')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            call parse_list(v, kl, nk)
+            call parse_real_list(v, kl, nk, ierr); if (ierr /= 0) return
          case ('--eps')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            call parse_list(v, el, ne)
+            call parse_real_list(v, el, ne, ierr); if (ierr /= 0) return
          case ('--outdir')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
             outdir = v
@@ -182,40 +161,57 @@ contains
             template = v
          case ('--rmax')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%rmax
+            call read_real(v, p%rmax, ierr); if (ierr /= 0) return
          case ('--cells-per-r0')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%cells_per_r0
+            call read_int(v, p%cells_per_r0, ierr); if (ierr /= 0) return
          case ('--sigma')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%sigma
+            call read_real(v, p%sigma, ierr); if (ierr /= 0) return
          case ('--rho-l')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%rho_l
+            call read_real(v, p%rho_l, ierr); if (ierr /= 0) return
          case ('--rho-g')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%rho_g
+            call read_real(v, p%rho_g, ierr); if (ierr /= 0) return
          case ('--mu-l')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%mu_l
+            call read_real(v, p%mu_l, ierr); if (ierr /= 0) return
          case ('--mu-g')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%mu_g
+            call read_real(v, p%mu_g, ierr); if (ierr /= 0) return
          case ('--n-periods')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%n_periods
+            call read_real(v, p%n_periods, ierr); if (ierr /= 0) return
          case ('--snapshots')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%target_snapshots
+            call read_int(v, p%target_snapshots, ierr); if (ierr /= 0) return
          case ('--safety')
             call next_val(i, na, v, ierr); if (ierr /= 0) return
-            read(v,*) p%safety
+            call read_real(v, p%safety, ierr); if (ierr /= 0) return
+         case ('--n-waves')
+            call next_val(i, na, v, ierr); if (ierr /= 0) return
+            call read_int(v, p%n_waves, ierr); if (ierr /= 0) return
+         case ('--eps-cells')
+            call next_val(i, na, v, ierr); if (ierr /= 0) return
+            call read_real(v, p%eps_cells, ierr); if (ierr /= 0) return
          case default
             write(*,'(a,a)') 'unknown option: ', trim(a)
             ierr = 2; return
          end select
          i = i + 1
       end do
+      ! Values that would give a meaningless deck are refused here rather than producing a division by zero or an empty grid further on.
+      if (any(kl(1:nk) <= 0.0_dp) .or. any(el(1:ne) < 0.0_dp) .or. &
+          p%rmax <= 0.0_dp .or. p%cells_per_r0 < 1 .or. &
+          p%sigma <= 0.0_dp .or. p%rho_l <= 0.0_dp .or. &
+          p%safety <= 0.0_dp .or. p%n_periods <= 0.0_dp .or. &
+          p%target_snapshots < 1 .or. p%n_waves < 1 .or. &
+          p%eps_cells < 0.0_dp) then
+         write(*,'(a)') 'error: kr0, rmax, cells-per-r0, sigma, rho-l, '// &
+            'safety, n-periods and snapshots must be positive, eps >= 0'
+         ierr = 4
+      end if
    end subroutine parse_args
 
    subroutine next_val(i, na, v, ierr)
@@ -230,26 +226,5 @@ contains
       end if
       call get_command_argument(i, v)
    end subroutine next_val
-
-   !> Parse "a,b,c" into a real list.
-   subroutine parse_list(s, v, n)
-      character(len=*), intent(in) :: s
-      real(dp), intent(out) :: v(:)
-      integer, intent(out) :: n
-      integer :: p
-      character(len=512) :: t
-      t = s
-      n = 0
-      do
-         p = index(t, ',')
-         n = n + 1
-         if (p == 0) then
-            read(t, *) v(n)
-            exit
-         end if
-         read(t(1:p-1), *) v(n)
-         t = t(p+1:)
-      end do
-   end subroutine parse_list
 
 end program make_inputs

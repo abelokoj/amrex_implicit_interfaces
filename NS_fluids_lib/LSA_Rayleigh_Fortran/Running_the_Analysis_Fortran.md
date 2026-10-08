@@ -113,7 +113,7 @@ make test
 
 The `chmod` is required because an archive does not always preserve the executable bit through extraction, and without it the driver scripts of Steps 6 and 8 fail with `Permission denied`. Running them as `bash scripts/run_nsmfp.sh` works regardless and is the alternative if the permissions cannot be changed.
 
-`make` produces `bin/make_inputs`, `bin/run_lsa` and `bin/dump_amplitude`. `make test` builds four test programs and reports 138 assertions, completing in a few seconds. Both commands must succeed before any calculation is attempted, since the test suite exercises the dispersion relation, the decomposition, the proportionality test and the complete plotfile path.
+`make` produces `bin/make_inputs`, `bin/run_lsa`, `bin/dump_amplitude` and `bin/dump_profiles`. `make test` builds seven test programs and reports 291 assertions, completing in a few seconds. Both commands must succeed before any calculation is attempted, since the test suite exercises the dispersion relation, the decomposition, the proportionality test and the complete plotfile path.
 
 ## 6. A first calculation
 

@@ -9,6 +9,7 @@ program test_proportionality
    use make_inputs_mod
    use dispersion_mod, only: growth_rate, PI
    use nsmfp_mod, only: fit_exponential_growth
+   use util_mod, only: UNSET, nan_value
    implicit none
 
    type(amplitude_run_t) :: runs(3)
@@ -62,6 +63,8 @@ program test_proportionality
    call assess_linearity(runs, rep, ierr)
    call check_int(ierr, 3, 'rejects a non-positive amplitude')
 
+   call test_alignment()
+
    call test_decks()
 
    call summary('test_proportionality')
@@ -93,11 +96,61 @@ contains
             r(i)%norms(j) = abs(lin + quad*lin*lin + noise*(2.0_dp*ph - 1.0_dp))
          end do
          call fit_exponential_growth(r(i)%times, r(i)%norms, r(i)%times(1), &
-                                     -1.0_dp, slope, intercept, r2, e)
+                                     UNSET, slope, intercept, r2, e)
          r(i)%growth_rate = slope
          r(i)%r_squared = r2
       end do
    end subroutine make_sweep
+
+   !> Runs whose snapshot times do not line up index by index, a zero first snapshot, and a failed growth-rate fit.
+   subroutine test_alignment()
+      type(amplitude_run_t) :: r(3)
+      type(linearity_report_t) :: rp
+      real(dp), allocatable :: t(:), nm(:)
+      integer :: e, j
+
+      call section('runs are matched by time, not by index')
+      call make_sweep(r, [1.0e-6_dp, 1.0e-5_dp, 1.0e-4_dp], 0.3_dp, &
+                      0.0_dp, 0.0_dp)
+      ! Run 2 loses its 11th snapshot, as after a restart that skipped a plotfile. Index-by-index comparison then pairs t(j) with t(j+1) for every later sample, a 0.3 * 0.042 = 1.3 % error that the 2 % tolerance would have hidden; the time-matched comparison must still see a perfect collapse.
+      t = [r(2)%times(1:10), r(2)%times(12:)]
+      nm = [r(2)%norms(1:10), r(2)%norms(12:)]
+      call move_alloc(t, r(2)%times)
+      call move_alloc(nm, r(2)%norms)
+      call assess_linearity(r, rp, e)
+      call check_int(e, 0, 'assessment succeeds with a missing snapshot')
+      call check(rp%scaled_spread < 1.0e-9_dp, 'curves still collapse exactly')
+      call check_int(rp%n_dropped, 1, 'one sample of run 1 is reported dropped')
+      call check_int(rp%verdict, VERDICT_LINEAR, 'verdict is still LINEAR')
+
+      call section('runs with no common times are rejected')
+      call make_sweep(r, [1.0e-6_dp, 1.0e-5_dp, 1.0e-4_dp], 0.3_dp, &
+                      0.0_dp, 0.0_dp)
+      r(3)%times = r(3)%times + 0.0123_dp
+      call assess_linearity(r, rp, e)
+      call check_int(e, 5, 'shifted time bases give ierr 5')
+
+      call section('a zero first snapshot is not counted as agreement')
+      call make_sweep(r, [1.0e-6_dp, 1.0e-3_dp, 1.0e-2_dp], 0.3_dp, &
+                      50.0_dp, 0.0_dp)
+      do j = 1, 3
+         r(j)%norms(1) = 0.0_dp
+      end do
+      call assess_linearity(r, rp, e)
+      call check_int(e, 0, 'assessment succeeds')
+      call check_int(rp%verdict, VERDICT_NONLINEAR, &
+                     'nonlinear sweep is still diagnosed as NONLINEAR')
+
+      call section('a failed growth-rate fit is excluded, not counted as 0')
+      call make_sweep(r, [1.0e-6_dp, 1.0e-5_dp, 1.0e-4_dp], 0.3_dp, &
+                      0.0_dp, 0.0_dp)
+      r(2)%growth_rate = nan_value()
+      call assess_linearity(r, rp, e)
+      call check_int(rp%n_rates, 2, 'two rates enter the statistics')
+      call check_close_rel(rp%growth_rate_mean, 0.3_dp, 1.0e-6_dp, &
+                           'mean is that of the valid fits')
+      call check_int(rp%verdict, VERDICT_LINEAR, 'verdict is LINEAR')
+   end subroutine test_alignment
 
    subroutine test_decks()
       type(run_plan_t) :: pb, pp

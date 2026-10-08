@@ -56,7 +56,7 @@ Time-stepping should begin. Termination with `expecting num_FSI_outer_sweeps>=2`
 Then build and test the analysis tools:
 
 ```bash
-cd ../LSA_Rayleigh_Fortran && make && make test    # 138 assertions
+cd ../LSA_Rayleigh_Fortran && make && make test    # 291 assertions
 ```
 
 ## Stage 1. Independence of the plateau from the mesh

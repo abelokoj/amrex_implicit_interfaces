@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Publication-quality figures for the Rayleigh-Plateau NS-MFP analysis.
 
 The script produces the four figures used to report a linear stability measurement:
@@ -45,7 +45,7 @@ import bundle as bundle_io
 import dispersion
 import transient
 from pub_style import (apply_style, savefig_all, cm_both, cm_x,
-                       CMTickFormatter, PALETTE)
+                       CMTickFormatter)
 
 #: Width of a reference or guide line, matched to the axis frame so that a guide never competes with a data curve. Data curves take lines.linewidth from pub_style, which is 1.0, and are therefore drawn without an explicit width anywhere in this file.
 GUIDE_LW = 0.8
@@ -88,25 +88,6 @@ def _fit(times, amps, t_min):
     ss_tot = float(np.sum((y - y.mean()) ** 2))
     r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
     return float(slope), float(intercept), r2
-
-
-def _local_sigma(times, amps, width):
-    """Growth rate estimated over sliding windows of the given width.
-
-    The curve, rather than any single fitted number, indicates whether the asymptotic regime has been reached.
-    """
-    lo = times.min() + 0.5 * width
-    hi = times.max() - 0.5 * width
-    if hi <= lo:
-        return np.array([]), np.array([])
-    centres, sigmas = [], []
-    for centre in np.linspace(lo, hi, 8):
-        mask = (times >= centre - 0.5 * width) & (times <= centre + 0.5 * width)
-        mask &= np.isfinite(amps) & (amps > 0)
-        if mask.sum() >= 4:
-            centres.append(centre)
-            sigmas.append(np.polyfit(times[mask], np.log(amps[mask]), 1)[0])
-    return np.asarray(centres), np.asarray(sigmas)
 
 
 def figure_growth(times, amps, t_fit, sigma_inv, sigma_vis, kr0, tag, outdir):
@@ -157,7 +138,8 @@ def figure_local_sigma(times, amps, width, sigma_inv, sigma_vis, kr0, tag,
 
     This figure justifies the choice of fit window: the estimate rises out of the startup transient and flattens once modal growth is established. A curve still rising at the right-hand edge indicates that the calculation was stopped before the asymptotic regime, and no rate from it should be quoted.
     """
-    centres, sigmas = _local_sigma(times, amps, width)
+    # The sliding-window estimate is the one in transient, so that the curve drawn here is the curve whose settling transient.assess judges; a private copy, as this file once had, could drift from it.
+    centres, sigmas = transient.local_growth_rate(times, amps, width)
     if centres.size == 0:
         print("record too short for a local growth rate; figure skipped")
         return centres, sigmas
@@ -182,34 +164,30 @@ def figure_local_sigma(times, amps, width, sigma_inv, sigma_vis, kr0, tag,
     return centres, sigmas
 
 
-def figure_interface(z, times, radii, instants, wavelength, tag, outdir,
-                     r_limit=None, r_window=(0.825, 1.175)):
+def figure_interface(z, times, radii, instants, wavelength, tag, outdir):
     """Interface radius against axial coordinate at selected instants.
 
-    The ordinate is fixed rather than scaled to the data, for two reasons. A figure whose axis moves between cases cannot be compared across them; and auto-scaling to a record that includes break-up compresses the linear growth this figure exists to show into a band a few per cent tall. The default window spans the amplitude range the linear description covers, so the growth of the mode fills the frame.
-
-    Each instant takes its own colour from the house palette, assigned explicitly by position rather than left to the property cycle, since a cycle advanced by earlier artists on the same axes does not begin at the first colour.
+    The unperturbed radius is marked so that the growth of the mode is read against it rather than against the frame. Stations at which no interface was located are NaN and leave a gap, which is preferable to a line drawn to the axis.
     """
     times = np.asarray(times, dtype=float)
     radii = np.asarray(radii, dtype=float)
 
-    fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    for order, target in enumerate(instants):
+    fig, ax = plt.subplots(figsize=(6.4, 4.0))
+    for target in instants:
         index = int(np.argmin(np.abs(times - target)))
-        ax.plot(z, radii[index], color=PALETTE[order % len(PALETTE)],
-                label=rf"$t={times[index]:.2f}$")
-    ax.axhline(1.0, ls=":", lw=GUIDE_LW, color="0.45")
-
+        ax.plot(z, radii[index], label=rf"$t={times[index]:.2f}$")
+    ax.axhline(1.0, ls=":", lw=GUIDE_LW, color="0.5")
     ax.set_xlabel("$z$")
     ax.set_ylabel(r"$r_{\mathrm{interface}}$")
     ax.set_title("Interface shape: the capillary mode growing")
     ax.set_xlim(0.0, float(wavelength))
-    if r_limit is not None:
-        ax.set_ylim(1.0 - r_limit, 1.0 + r_limit)
-    else:
-        ax.set_ylim(*r_window)
+    # The curves cross at the nodes of the mode and reach their extremes at the antinodes, so at six instants there is no region of the axes a legend can occupy without covering data. It is therefore placed outside the frame, below the axis, in a single row. This keeps the zero margins of the house style intact, so the curves still meet the frame, and it costs nothing but a little figure height.
+    finite = radii[np.isfinite(radii)]
+    if finite.size:
+        low, high = float(finite.min()), float(finite.max())
+        span = high - low if high > low else 1.0
+        ax.set_ylim(low - 0.03 * span, high + 0.03 * span)
     cm_both(ax)
-    # The curves cross at the nodes and reach their extremes at the antinodes, so at six instants no region inside the axes is free. The legend therefore sits outside the frame, which also keeps the zero margins of the house style intact.
     ncol = len(instants) if len(instants) <= 6 else 4
     ax.legend(ncol=ncol, loc="upper center", bbox_to_anchor=(0.5, -0.16),
               frameon=False, columnspacing=1.6, handlelength=1.8)
@@ -219,8 +197,7 @@ def figure_interface(z, times, radii, instants, wavelength, tag, outdir,
     plt.close(fig)
 
 
-def figure_field(field, r, z, times, planes, radii_z, radii, tag, outdir,
-                 amplitudes=None):
+def figure_field(field, r, z, times, planes, radii_z, radii, tag, outdir):
     """Filled contours of a plotfile variable with the interface overlaid.
 
     The panels share one colour scale so that the reader compares magnitudes rather than the widths of individual colour bands, and the scale is symmetric about zero so that the sign of the variable is read from the hue.
@@ -238,9 +215,7 @@ def figure_field(field, r, z, times, planes, radii_z, radii, tag, outdir,
     if vmax <= 0.0:
         vmax = 1.0
 
-    # Panel width shrinks a little as panels are added, so that four still fit across a page at the margins used for the report rather than being scaled down as a block.
-    per_panel = 2.7 if n_panel <= 3 else 2.3
-    fig, axes = plt.subplots(1, n_panel, figsize=(per_panel * n_panel, 4.8),
+    fig, axes = plt.subplots(1, n_panel, figsize=(2.7 * n_panel, 4.6),
                              sharey=True)
     axes = np.atleast_1d(axes)
 
@@ -250,15 +225,11 @@ def figure_field(field, r, z, times, planes, radii_z, radii, tag, outdir,
         contour = ax.contourf(r, z, planes[index].T, levels=levels,
                               cmap="RdBu_r", extend="both")
         ax.plot(radii[index], radii_z, "-", color="k")
-        # The two labels are split deliberately. The instant goes beneath the panel with the abscissa, where it reads as a caption to the panel it belongs to; carrying it in the axis label places it there automatically, without hand-positioned text that would need moving whenever the figure size or panel count changed. The amplitude stays above, close to the colour bar's scale and to the figure title, where the four values read down the row as a sequence and the growth between panels is apparent at a glance.
-        #
-        # The amplitude is stated at all because in the linear regime the interface displacement is a few per cent of the radius, which on a panel spanning two radii is a line width or two. A reader not told the amplitude sees an apparently straight interface and reasonably wonders whether anything is happening; the number resolves that.
-        ax.set_xlabel(rf"$r$" "\n" rf"$t={times[index]:.2f}$")
-        if amplitudes is not None:
-            ax.set_title(rf"$a/r_0={amplitudes[index]:.4f}$", fontsize=9)
+        ax.set_xlabel("$r$")
+        ax.set_title(rf"$t={times[index]:.2f}$")
         ax.set_xlim(0.0, r_limit)
         ax.set_ylim(float(z.min()), float(z.max()))
-        # The global style draws a dashed grid, which would otherwise be overlaid on the filled contours.
+        # The house grid is off by default (pub_style.SHOW_GRID); this keeps the filled contours clean if it is switched back on.
         ax.grid(False)
         cm_both(ax)
     axes[0].set_ylabel("$z$")
@@ -331,11 +302,6 @@ def main(argv=None):
     parser.add_argument("--sigma", type=float, default=1.0)
     parser.add_argument("--rho", type=float, default=1.0)
     parser.add_argument("--mu", type=float, default=0.02)
-    parser.add_argument("--r-min", type=float, default=0.825, dest="r_min",
-                        help="lower limit of the interface figure")
-    parser.add_argument("--r-max", type=float, default=1.175, dest="r_max",
-                        help="upper limit of the interface figure; fixed "
-                             "rather than scaled so that cases compare")
     parser.add_argument("--linear-bound", type=float, default=0.1,
                         dest="linear_bound",
                         help="amplitude, as a fraction of r0, beyond which "
@@ -344,7 +310,12 @@ def main(argv=None):
                         dest="rho_outer",
                         help="ambient density, for the two-fluid reference")
     parser.add_argument("--t-fit", type=float, dest="t_fit", default=None,
-                        help="start of the fit window; default 0.65 t_max")
+                        help="start of the fit window; default discards "
+                             "the fraction --frac of the linear part")
+    parser.add_argument("--frac", type=float, default=transient.DEFAULT_KEEP,
+                        help="fraction of the linear part discarded as "
+                             "transient (default %(default)s, shared with "
+                             "fit_records.py)")
     parser.add_argument("--width", type=float, default=0.8,
                         help="sliding window width for the local rate")
     parser.add_argument("--prefix", default="nddataPLT")
@@ -354,9 +325,6 @@ def main(argv=None):
                              "--bundle, defaults to every field exported")
     parser.add_argument("--field-times", type=float, nargs="+",
                         dest="field_times", default=None)
-    parser.add_argument("--n-field", type=int, default=3, dest="n_field",
-                        help="number of panels in the field figure; the "
-                             "instants are spaced by equal amplitude")
     parser.add_argument("--interface-times", type=float, nargs="+",
                         dest="interface_times", default=None,
                         help="instants for the interface figure; "
@@ -399,8 +367,12 @@ def main(argv=None):
                                           args.ls_field, args.prefix)
 
     # Bounded on both sides. The upper limit is where the amplitude leaves the linear range; a window set as a fixed fraction of the record, as this once was, lands in the nonlinear wreckage whenever a run is carried past linearity, and returns a rate belonging to neither regime.
-    t_lo, t_hi, nonlinear, wide = transient.select_window(
-        times, amps, r0=args.r0, bound=args.linear_bound)
+    # The rule and its fallbacks are transient.choose_window, shared with fit_records.py and the other figure scripts so that the window, and therefore the rate, agrees between them. An explicit --t-fit keeps its former meaning here: it replaces the lower bound and lifts the upper one.
+    t_lo, t_hi, nonlinear, window_note = transient.choose_window(
+        times, amps, r0=args.r0, bound=args.linear_bound, keep=args.frac,
+        width=args.width)
+    if window_note and args.t_fit is None:
+        print(f"warning: {window_note}")
     t_fit = args.t_fit if args.t_fit is not None else t_lo
     if args.t_fit is not None:
         t_hi = times.max()
@@ -411,11 +383,9 @@ def main(argv=None):
         wavenumber, r0=args.r0, sigma=args.sigma, rho=args.rho, mu=args.mu))
     tag = f"kr0_{args.kr0:g}".replace(".", "p")
 
-    # The inviscid rate bounds any admissible estimate, since viscosity can only retard a capillary instability. Passing it lets the diagnostic reject an extrapolation that violates it instead of reporting an impossible number.
     diagnosis = transient.assess(times, amps, width=args.width,
                                  sigma_reference=sigma_vis, r0=args.r0,
-                                 bound=args.linear_bound,
-                                 sigma_max=sigma_inv)
+                                 bound=args.linear_bound)
 
     # Every figure and every fitted number uses the linear part only.
     keep = times <= t_hi
@@ -432,70 +402,29 @@ def main(argv=None):
     # The interface figure carries more curves than the field figure. Six instants show the mode emerging from the transient, growing through the linear regime and steepening as it approaches the nonlinear bound, which is the sequence the figure exists to convey; three would show the endpoints and lose the shape of the approach. The field figure stays at three because each instant is a full panel and a row of six is unreadable at column width. Both are spaced from the first sample rather than from zero, so that no curve is drawn from a snapshot that does not exist.
     interface_times = args.interface_times or list(
         np.linspace(times.min(), times.max(), args.n_interface))
-    # Spaced by equal steps in amplitude rather than in time. The mode grows exponentially, so equally spaced instants give a geometric progression of amplitudes: the early panels differ from the initial condition by a fraction of a line width and look identical, while the whole change is crowded into the last one. Stepping through equal amplitudes instead makes every panel visibly different from its neighbour. The first panel is kept at the initial instant as a reference against which the rest are read.
-    instants = args.field_times
-    if instants is None:
-        n_panel = max(int(args.n_field), 2)
-        finite = np.isfinite(amps) & (amps > 0)
-        a_end = float(amps[finite].max()) if finite.any() else 1.0
-        instants = [float(times.min())]
-        for step in range(1, n_panel):
-            target = a_end * step / (n_panel - 1)
-            index = int(np.argmin(np.abs(amps - target)))
-            instants.append(float(times[index]))
+    instants = args.field_times or list(
+        np.linspace(times.min(), times.max(), 3))
 
     if args.rundir:
         z, p_times, radii = _profiles_from_rundir(args.rundir, args.prefix,
                                                   args.ls_field)
-        keep_p = p_times <= t_hi
-        figure_interface(z, p_times[keep_p], radii[keep_p], interface_times,
-                         wavelength, tag, args.outdir,
-                         r_window=(args.r_min, args.r_max))
+        figure_interface(z, p_times, radii, interface_times, wavelength, tag,
+                         args.outdir)
         if args.field:
             r, fz, f_times, planes = _field_from_rundir(
                 args.rundir, args.field, instants, args.prefix)
             picked = [int(np.argmin(np.abs(p_times - t))) for t in f_times]
-            panel_amps = np.interp(f_times, times, amps)
             figure_field(args.field, r, fz, f_times, planes, z,
-                         radii[picked], tag, args.outdir,
-                         amplitudes=panel_amps)
+                         radii[picked], tag, args.outdir)
     elif profiles is not None:
-        # Truncated with everything else: the profile bundle spans the whole calculation, and a figure of the linear mode must not include the break-up that follows it.
-        keep_p = profiles["times"] <= t_hi
-        figure_interface(profiles["z"], profiles["times"][keep_p],
-                         profiles["radius"][keep_p],
-                         interface_times, wavelength, tag, args.outdir,
-                         r_window=(args.r_min, args.r_max))
+        figure_interface(profiles["z"], profiles["times"], profiles["radius"],
+                         interface_times, wavelength, tag, args.outdir)
         for name, data in fields.items():
-            # The bundle holds whatever slices were exported, and the export spaces them evenly in time. Drawing all of them reproduces the crowding this figure was changed to avoid, so the panels are chosen here from what is available, by the same equal-amplitude rule used for a run directory. Exporting more slices than are drawn therefore costs a little disk and buys a better choice.
-            slice_amps = np.interp(data["times"], times, amps)
-            chosen = [0]
-            n_panel = max(int(args.n_field), 2)
-            if args.field_times is not None:
-                chosen = [int(np.argmin(np.abs(data["times"] - t)))
-                          for t in args.field_times]
-            elif data["times"].size > n_panel:
-                a_end = float(slice_amps.max())
-                for step in range(1, n_panel):
-                    target = a_end * step / (n_panel - 1)
-                    index = int(np.argmin(np.abs(slice_amps - target)))
-                    if index not in chosen:
-                        chosen.append(index)
-            else:
-                chosen = list(range(data["times"].size))
-            chosen = sorted(set(chosen))
-            if len(chosen) < n_panel and data["times"].size >= n_panel:
-                print(f"note: {name} bundle holds {data['times'].size} "
-                      f"slices; {len(chosen)} distinct panels available. "
-                      f"Re-export with more slices for {n_panel}.")
-
-            panel_times = data["times"][chosen]
             picked = [int(np.argmin(np.abs(profiles["times"] - t)))
-                      for t in panel_times]
-            figure_field(name, data["r"], data["z"], panel_times,
-                         data["data"][chosen], profiles["z"],
-                         profiles["radius"][picked], tag, args.outdir,
-                         amplitudes=slice_amps[chosen])
+                      for t in data["times"]]
+            figure_field(name, data["r"], data["z"], data["times"],
+                         data["data"], profiles["z"],
+                         profiles["radius"][picked], tag, args.outdir)
 
     if nonlinear:
         print(f"linear range ends at t = {t_hi:.3f}; later snapshots are "
@@ -504,8 +433,15 @@ def main(argv=None):
     print(f"amplitude        {amps[0]:.5f} -> {amps[-1]:.5f}"
           f"  (a/r0 = {amps[-1] / args.r0:.3f})")
     if means.size:
-        drift = 100.0 * (means[-1] - means[0]) / means[0]
-        print(f"mean radius      {drift:+.3f} per cent")
+        # bin/dump_amplitude writes -1 where it found no interface, so negative and non-finite entries are missing values; the drift is measured between the first and last valid samples. Using means[0] and means[-1] unfiltered turned a missing final sample into a drift of about -200 per cent.
+        valid = means[np.isfinite(means) & (means > 0.0)]
+        if valid.size >= 2:
+            drift = 100.0 * (valid[-1] - valid[0]) / valid[0]
+            print(f"mean radius      {drift:+.3f} per cent"
+                  + (f" ({means.size - valid.size} missing samples ignored)"
+                     if valid.size < means.size else ""))
+        else:
+            print("mean radius      no valid samples (all missing)")
     print(f"sigma (t > {t_fit:.2f})  {slope:.4f}   r^2 = {r2:.6f}")
     print(f"viscous estimate {sigma_vis:.4f}"
           f"   ({100 * (slope - sigma_vis) / sigma_vis:+.2f} per cent)")

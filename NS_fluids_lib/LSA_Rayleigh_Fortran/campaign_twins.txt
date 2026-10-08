@@ -1,0 +1,17 @@
+# =====================================================================
+# campaign_twins.txt -- twins for perturbed runs that already exist.
+# =====================================================================
+# meas16 and meas32 (k r0 = 0.7, eps = 5e-3, the archived mesh study) have amplitude records but no unperturbed twin, so no DMD can be done on them. If scripts/inventory.sh shows that their plotfiles are still on the cluster (use = REC, done = yes, plt > 0), only these twins need to run; the perturbed runs are not repeated.
+#
+# --twin-of makes the twin's deck from the partner's own runs/<label>/inputs with ns.radblob = 0, so the pair is matched even if the generator has changed since. The other columns are ignored for such a line except the label.
+#
+# SUBMIT WITH THE SAME RANK COUNT THE PARTNER USED (column 'ranks' of the inventory), or the twin subtraction is not exact:
+#     scripts/submit_hpc_array.sh campaign_twins.txt <ranks of meas16>
+# If meas16 and meas32 used different rank counts, put each line in its own file and submit them separately.
+#
+# If the plotfiles are gone, delete these lines and instead add the pairs to a case file as ordinary cases (perturbed + .base), e.g.
+#     meas16          0.7   5e-3   16   4.0   3.5   160
+#     meas16.base     0.7   0      16   4.0   3.5   160
+# =====================================================================
+meas16.base     0.7   0   16   4.0   3.5   160   --twin-of meas16
+meas32.base     0.7   0   32   4.0   3.5   160   --twin-of meas32

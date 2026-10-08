@@ -25,8 +25,8 @@ program test_bundle
 
    call section('bundle: profile writer and reader')
 
-   dir = '/tmp/lsa_bundle_test'
-   call execute_command_line('rm -rf '//trim(dir)//' && mkdir -p '//trim(dir))
+   dir = scratch_root()//'/lsa_bundle_test'
+   call execute_command_line("rm -rf '"//trim(dir)//"' && mkdir -p '"//trim(dir)//"'")
 
    nz = 12
    nt = 3
@@ -165,5 +165,7 @@ program test_bundle
                              nt, ierr)
    call check_int(ierr, 0, 'exported profile bundle written')
 
+   ! The scratch directory is private to this run, so removing it cannot disturb a concurrent one.
+   call execute_command_line("rm -rf '"//scratch_root()//"'")
    call summary('test_bundle')
 end program test_bundle

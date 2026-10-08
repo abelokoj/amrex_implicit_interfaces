@@ -1,7 +1,8 @@
 # =====================================================================
 # LSA_Rayleigh_Fortran -- NS-MFP linear stability analysis
 # =====================================================================
-#   make            build the tools (bin/make_inputs, bin/run_lsa)
+#   make            build the tools (bin/make_inputs, bin/run_lsa,
+#                   bin/dump_amplitude, bin/dump_profiles)
 #   make test       build and run the whole test suite
 #   make clean      remove build products
 #
@@ -31,6 +32,7 @@ MODS  := $(BUILD)/mods
 # Module compilation order matters in Fortran: a module must be compiled
 # before anything that USEs it.
 LIB_SRC := \
+	$(SRC)/util_mod.f90 \
 	$(SRC)/table_mod.f90 \
 	$(SRC)/dispersion_mod.f90 \
 	$(SRC)/plotfile_mod.f90 \
@@ -39,7 +41,9 @@ LIB_SRC := \
 	$(SRC)/proportionality_mod.f90 \
 	$(SRC)/interface_mode_mod.f90 \
 	$(SRC)/bundle_mod.f90 \
-	$(SRC)/make_inputs_mod.f90
+	$(SRC)/make_inputs_mod.f90 \
+	$(SRC)/record_mod.f90 \
+	$(SRC)/archive_mod.f90
 
 LIB_OBJ := $(patsubst $(SRC)/%.f90,$(BUILD)/%.o,$(LIB_SRC))
 
@@ -50,7 +54,7 @@ PROGS := $(BIN)/make_inputs $(BIN)/run_lsa $(BIN)/dump_amplitude \
          $(BIN)/dump_profiles
 TESTS := $(BIN)/test_dispersion $(BIN)/test_dmd \
          $(BIN)/test_proportionality $(BIN)/test_bundle \
-         $(BIN)/test_end_to_end
+         $(BIN)/test_end_to_end $(BIN)/test_interface $(BIN)/test_campaign
 
 .PHONY: all test clean dirs
 
@@ -66,18 +70,22 @@ $(BUILD)/%.o: $(SRC)/%.f90 | dirs
 $(BUILD)/%.o: $(TST)/%.f90 | dirs
 	$(FC) $(FFLAGS) -J$(MODS) -I$(MODS) -c $< -o $@
 
-# Explicit ordering: gfortran needs each .mod present before its users.
-$(BUILD)/plotfile_mod.o:      $(BUILD)/dispersion_mod.o
-$(BUILD)/run_lsa.o:           $(BUILD)/table_mod.o
-$(BUILD)/make_inputs.o:       $(BUILD)/table_mod.o
-$(BUILD)/dump_amplitude.o:    $(BUILD)/table_mod.o
-$(BUILD)/dmd_mod.o:           $(BUILD)/dispersion_mod.o $(BUILD)/table_mod.o
-$(BUILD)/nsmfp_mod.o:         $(BUILD)/plotfile_mod.o
-$(BUILD)/proportionality_mod.o: $(BUILD)/dispersion_mod.o $(BUILD)/table_mod.o
-$(BUILD)/interface_mode_mod.o: $(BUILD)/plotfile_mod.o
-$(BUILD)/bundle_mod.o:        $(BUILD)/plotfile_mod.o
-$(BUILD)/dump_profiles.o:     $(BUILD)/bundle_mod.o $(BUILD)/interface_mode_mod.o
-$(BUILD)/make_inputs_mod.o:   $(BUILD)/dispersion_mod.o
+# Explicit ordering: gfortran needs each .mod present before its users, and
+# these rules are what make a parallel build (make -j) safe. The programs
+# themselves are compiled straight from source below and need no rules here.
+$(BUILD)/table_mod.o:           $(BUILD)/util_mod.o
+$(BUILD)/dispersion_mod.o:      $(BUILD)/util_mod.o
+$(BUILD)/plotfile_mod.o:        $(BUILD)/util_mod.o $(BUILD)/dispersion_mod.o
+$(BUILD)/dmd_mod.o:             $(BUILD)/util_mod.o $(BUILD)/table_mod.o
+$(BUILD)/nsmfp_mod.o:           $(BUILD)/util_mod.o $(BUILD)/plotfile_mod.o
+$(BUILD)/proportionality_mod.o: $(BUILD)/util_mod.o $(BUILD)/table_mod.o
+$(BUILD)/interface_mode_mod.o:  $(BUILD)/util_mod.o $(BUILD)/plotfile_mod.o \
+                                $(BUILD)/dispersion_mod.o
+$(BUILD)/bundle_mod.o:          $(BUILD)/plotfile_mod.o
+$(BUILD)/make_inputs_mod.o:     $(BUILD)/dispersion_mod.o
+$(BUILD)/record_mod.o:          $(BUILD)/util_mod.o
+$(BUILD)/archive_mod.o:         $(BUILD)/dmd_mod.o
+$(BUILD)/testing_mod.o:         $(BUILD)/util_mod.o
 $(BUILD)/plotfile_writer_mod.o: $(BUILD)/dispersion_mod.o
 
 # --- programs ---------------------------------------------------------
@@ -97,8 +105,10 @@ $(BIN)/dump_profiles: $(LIB_OBJ) $(SRC)/dump_profiles.f90 | dirs
 $(BIN)/test_%: $(LIB_OBJ) $(TEST_LIB_OBJ) $(TST)/test_%.f90 | dirs
 	$(FC) $(FFLAGS) -J$(MODS) -I$(MODS) $^ -o $@ $(LAPACK_LIBS)
 
-# test_end_to_end and test_proportionality write files under /tmp and read
-# inputs/inputs_rayleigh_template.txt, so they must run from the project root.
+# The tests write their scratch files under a private directory in $TMPDIR
+# (or /tmp), so that two test runs on one shared login node cannot collide,
+# and they read inputs/inputs_rayleigh_template.txt, so they must run from
+# the project root.
 test: dirs $(TESTS)
 	@echo "======================================================"
 	@echo " running the test suite"

@@ -19,6 +19,7 @@
 !! Failure signatures differ, and so do the fixes: eps too LARGE  -> curves fan out at LATE time (nonlinearity)  -> reduce eps too SMALL  -> curves degrade at EARLY time (round-off)    -> increase
 module proportionality_mod
    use table_mod
+   use util_mod, only: is_nan
    use, intrinsic :: iso_fortran_env, only: dp => real64
    implicit none
    private
@@ -47,6 +48,9 @@ module proportionality_mod
       real(dp) :: growth_rate_mean = 0.0_dp
       real(dp) :: early_spread = 0.0_dp
       real(dp) :: late_spread = 0.0_dp
+      integer  :: n_common = 0          !< samples present in every run
+      integer  :: n_dropped = 0         !< samples of run 1 missing from another run
+      integer  :: n_rates = 0           !< runs whose growth-rate fit succeeded
       character(len=512) :: detail = ''
    end type linearity_report_t
 
@@ -55,6 +59,10 @@ contains
    !> Judge whether an amplitude sweep is in the linear regime.
    !>
    !> @param runs        the sweep (at least two amplitudes) @param scaled_tol  allowed relative spread of |Q'|/eps (default 0.02) @param rate_tol    allowed growth-rate spread relative to the mean @param early_frac  fraction of the record treated as "early"
+   !>
+   !> Samples are matched across runs by TIME, not by position in the array. The runs were previously truncated to the shortest and compared index by index, so one extra or missing plotfile in one run, which a checkpoint restart can produce, shifted every later comparison without any warning. Only times present in every run (to a relative tolerance of 1e-8) are used; rep%n_dropped counts the samples of the first run that were discarded. ierr = 5 if fewer than two common times remain.
+   !>
+   !> Samples at which the mean scaled norm is zero are left out of the statistics. With velocity fields the first snapshot is identically zero in every run; counting it as perfect agreement lowered the early-time spread and so biased the diagnosis towards "nonlinear". Runs whose growth-rate fit failed (growth_rate NaN) are left out of the rate statistics; at least two must remain for the rate test to pass.
    subroutine assess_linearity(runs, rep, ierr, scaled_tol, rate_tol, &
                                early_frac)
       type(amplitude_run_t), intent(in) :: runs(:)
@@ -62,12 +70,13 @@ contains
       integer, intent(out) :: ierr
       real(dp), intent(in), optional :: scaled_tol, rate_tol, early_frac
 
-      integer :: nr, n, i, j, i_early, cnt_e, cnt_l
+      integer :: nr, n, i, j, i_early, cnt_e, cnt_l, n1, jc, nrate
       real(dp) :: stol, rtol, efrac
-      real(dp) :: ref, dev, rel, amax, amin, rmean
+      real(dp) :: ref, dev, rel, amax, amin, rmean, ttol
       real(dp) :: sum_e, sum_l
       real(dp), allocatable :: scaled(:,:)
-      logical :: scaled_ok, rate_ok
+      integer, allocatable :: ptr(:), idx(:,:)
+      logical :: scaled_ok, rate_ok, all_found
 
       ierr = 0
       nr = size(runs)
@@ -79,24 +88,61 @@ contains
       rtol = 0.02_dp;  if (present(rate_tol))   rtol = rate_tol
       efrac = 0.25_dp; if (present(early_frac)) efrac = early_frac
 
-      ! common time window
-      n = huge(1)
       do i = 1, nr
-         if (.not. allocated(runs(i)%norms)) then
+         if (.not. allocated(runs(i)%norms) .or. &
+             .not. allocated(runs(i)%times)) then
             ierr = 2; return
          end if
-         n = min(n, size(runs(i)%norms))
+         if (size(runs(i)%times) /= size(runs(i)%norms)) then
+            ierr = 2; return
+         end if
          if (runs(i)%eps <= 0.0_dp) then
             ierr = 3; return                ! amplitude must be positive
          end if
       end do
-      if (n < 2) then
+      n1 = size(runs(1)%times)
+      if (n1 < 2) then
          ierr = 4; return
       end if
 
+      ! ---- common times: for each time of run 1, its index in every run --
+      ! The times of each run increase, so one forward pointer per run suffices.
+      allocate(ptr(nr), idx(nr, n1))
+      ptr = 1
+      n = 0
+      do j = 1, n1
+         ttol = 1.0e-8_dp * max(1.0_dp, abs(runs(1)%times(j)))
+         all_found = .true.
+         do i = 2, nr
+            do while (ptr(i) <= size(runs(i)%times))
+               if (runs(i)%times(ptr(i)) >= runs(1)%times(j) - ttol) exit
+               ptr(i) = ptr(i) + 1
+            end do
+            if (ptr(i) > size(runs(i)%times)) then
+               all_found = .false.; exit
+            end if
+            if (abs(runs(i)%times(ptr(i)) - runs(1)%times(j)) > ttol) then
+               all_found = .false.; exit
+            end if
+         end do
+         if (.not. all_found) cycle
+         n = n + 1
+         idx(1, n) = j
+         do i = 2, nr
+            idx(i, n) = ptr(i)
+         end do
+      end do
+      rep%n_common = n
+      rep%n_dropped = n1 - n
+      if (n < 2) then
+         ierr = 5; return                   ! the runs share fewer than 2 times
+      end if
+
       allocate(scaled(nr, n))
-      do i = 1, nr
-         scaled(i, :) = runs(i)%norms(1:n) / runs(i)%eps
+      do jc = 1, n
+         do i = 1, nr
+            scaled(i, jc) = runs(i)%norms(idx(i, jc)) / runs(i)%eps
+         end do
       end do
 
       i_early = max(1, int(efrac * real(n, dp)))
@@ -106,13 +152,10 @@ contains
       cnt_e = 0; cnt_l = 0
       do j = 1, n
          ref = sum(scaled(:, j)) / real(nr, dp)
+         if (.not. (ref > 0.0_dp)) cycle     ! zero or NaN: no information
          do i = 1, nr
-            if (ref > 0.0_dp) then
-               dev = abs(scaled(i, j) - ref)
-               rel = dev / ref
-            else
-               rel = 0.0_dp
-            end if
+            dev = abs(scaled(i, j) - ref)
+            rel = dev / ref
             rep%scaled_spread = max(rep%scaled_spread, rel)
             ! Attribution uses the window MEAN, not the max: the early and late windows hold different numbers of samples, and the maximum of a noisy sequence grows with sample count, so a max-vs-max comparison would systematically favour the longer window.
             if (j <= i_early) then
@@ -127,14 +170,25 @@ contains
       rep%late_spread = 0.0_dp
       if (cnt_l > 0) rep%late_spread = sum_l / real(cnt_l, dp)
 
-      amax = maxval(runs(:)%growth_rate)
-      amin = minval(runs(:)%growth_rate)
-      rmean = sum(runs(:)%growth_rate) / real(nr, dp)
-      rep%growth_rate_spread = amax - amin
+      amax = -huge(1.0_dp); amin = huge(1.0_dp); rmean = 0.0_dp; nrate = 0
+      do i = 1, nr
+         if (is_nan(runs(i)%growth_rate)) cycle
+         nrate = nrate + 1
+         amax = max(amax, runs(i)%growth_rate)
+         amin = min(amin, runs(i)%growth_rate)
+         rmean = rmean + runs(i)%growth_rate
+      end do
+      rep%n_rates = nrate
+      if (nrate > 0) then
+         rmean = rmean / real(nrate, dp)
+         rep%growth_rate_spread = amax - amin
+      else
+         rep%growth_rate_spread = 0.0_dp
+      end if
       rep%growth_rate_mean = rmean
 
       scaled_ok = rep%scaled_spread <= stol
-      rate_ok = (abs(rmean) > 0.0_dp) .and. &
+      rate_ok = (nrate >= 2) .and. (abs(rmean) > 0.0_dp) .and. &
                 (rep%growth_rate_spread <= rtol * abs(rmean))
 
       if (scaled_ok .and. rate_ok) then
@@ -225,6 +279,13 @@ contains
          write(u,'(a,a)') 'verdict            : ', trim(v)
          write(u,'(a)') trim(rep%detail)
       end if
+      if (rep%n_dropped > 0) write(u,'(a,i0,a,i0,a)') 'note: ', &
+         rep%n_dropped, ' snapshot time(s) of the first run are missing '// &
+         'from another run and were left out; ', rep%n_common, &
+         ' common times were compared'
+      if (rep%n_rates < size(runs)) write(u,'(a,i0,a,i0,a)') 'note: the '// &
+         'growth-rate fit failed for ', size(runs) - rep%n_rates, ' of ', &
+         size(runs), ' runs; those runs are excluded from the rate test'
    end subroutine print_report
 
 end module proportionality_mod

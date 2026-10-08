@@ -34,9 +34,6 @@ FORMATS = ("png", "pdf", "svg")
 # Colour cycle
 # ----------------------------------------------------------------------
 # : House palette, ordered so that the earliest slots stay distinguishable both in normal vision and under deuteranopia, and so that faint colours appear late. A single-series plot therefore receives #009AFA, which is more decisive than matplotlib's muted default and clears the 3:1 contrast threshold a thin line on white requires. : : The order was chosen by measurement rather than taste: perceptual distance in CIE Lab, computed both normally and through a deuteranopia simulation, with colours below 3:1 contrast against white penalised. Two orderings mattered. Red (#FF0000) and olive (#AC8E18) are almost indistinguishable to a deuteranope at dE 2.2, so they are placed far apart. The three blues, two oranges and two cyans in the original list are likewise separated, since adjacent near-duplicates are what render a legend unreadable. : : Green occupies slot 2, immediately after red. Under simulated deuteranopia this reduces the worst-case separation among the leading entries: measured values are dE 170.5, 77.1, 46.1, 42.6 and 41.3 for two through six series respectively, falling to 22.9 at seven series, which is at the approximate collision threshold of 22. The ordering therefore remains workable through six series, but a figure whose argument depends on distinguishing two particular curves should carry markers or dash patterns rather than relying on hue alone.
-#: Grid lines on every axis. Set to True to restore them; nothing else needs changing, since the line style, colour and width below continue to describe how they are drawn. Ticks are unaffected either way: the major and minor tick marks are set separately and stay as they are.
-SHOW_GRID = False
-
 PALETTE = [
     "#009AFA",          # azure          3.00:1
     "#FF0000",          # red            4.00:1
@@ -55,6 +52,9 @@ PALETTE = [
     "#05fbff",          # bright cyan    1.29:1  faint: fills, not lines
     "skyblue",          # #87ceeb        1.74:1  faint
 ]
+
+#: Gridlines are off by default, because a figure with ticks inward on all four sides and minor ticks already carries the reference marks a reader needs, and a dashed grid behind several curves competes with the data at single-column width. To restore the former dashed grid in every figure, set this to True; the grid.* style keys below are kept unchanged so that re-enabling reproduces the exact former look. Scripts that draw a grid explicitly (benchmark_jvp.py) read this same switch, and scripts that call ax.grid(False) on contour or schematic panels keep doing so, so that those stay clean when the grid is re-enabled.
+SHOW_GRID = False  # set True to restore the dashed grid in every figure
 
 # : Line styles cycled alongside colour once a plot carries many series. Beyond roughly six or seven saturated hues, colour alone cannot keep series distinct under colour-blind vision or in greyscale print: at eight colours the closest pair here falls to dE 4.4 under deuteranopia. Style carries the distinction colour can no longer carry.
 LINESTYLES = ["-", "--", "-.", ":"]
@@ -82,9 +82,7 @@ def apply_style():
         "figure.dpi": 600, "savefig.dpi": 600, "savefig.bbox": "tight",
 
         # Alpha stays at 1.0 so grid.color is the rendered colour. Compositing a grey at partial opacity against white lightens it, which makes the requested value and the perceived value disagree.
-        # GRID LINES: set SHOW_GRID at the top of this module to True to
-        # restore them. Everything else here describes how they look once
-        # shown, and is left in place so that switching back needs one edit.
+        # Whether the grid is drawn is governed by the SHOW_GRID switch near the top of this module; the style of the grid is kept here so that switching it back on restores the former look exactly.
         "axes.grid": SHOW_GRID, "grid.linestyle": "--",
         "grid.color": "0.5", "grid.linewidth": 0.5, "grid.alpha": 1.0,
 

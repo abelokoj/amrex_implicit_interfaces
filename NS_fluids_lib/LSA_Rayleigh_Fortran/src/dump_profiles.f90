@@ -13,6 +13,7 @@ program dump_profiles
    use bundle_mod
    use plotfile_mod
    use interface_mode_mod, only: interface_radius
+   use util_mod, only: cell_centres, argsort_real_asc, read_real, read_int
    implicit none
 
    character(len=512) :: rundir, lambda_text, outdir, field, npanel_text
@@ -35,7 +36,11 @@ program dump_profiles
    call get_command_argument(1, rundir)
    call get_command_argument(2, lambda_text)
    call get_command_argument(3, outdir)
-   read(lambda_text, *) wavelength
+   call read_real(lambda_text, wavelength, ierr)
+   if (ierr /= 0 .or. .not. (wavelength > 0.0_dp)) then
+      write(*,'(a)') 'ERROR: <wavelength> must be a positive number'
+      stop 1
+   end if
 
    have_field = command_argument_count() >= 4
    field = ''
@@ -44,7 +49,8 @@ program dump_profiles
    npanel = 3
    if (command_argument_count() >= 5) then
       call get_command_argument(5, npanel_text)
-      read(npanel_text, *) npanel
+      call read_int(npanel_text, npanel, ierr)
+      if (ierr /= 0) stop 1
    end if
    if (npanel < 1) npanel = 1
 
@@ -72,12 +78,17 @@ program dump_profiles
          write(*,'(a,a)') 'ERROR reading ', trim(paths(i))
          stop 1
       end if
+      if (size(radius) /= nz) then
+         write(*,'(a,a)') 'ERROR: axial grid changed in ', trim(paths(i))
+         stop 1
+      end if
       times(i) = t
       profile(:, i) = radius
    end do
 
    ! A restart can emit a plotfile whose step number does not follow the time ordering of its neighbours, so the record is sorted by time and not by name.
-   call sort_index(times, n, order)
+   allocate(order(n))
+   call argsort_real_asc(times, order)
    times = times(order)
    profile = profile(:, order)
    paths = paths(order)
@@ -119,12 +130,8 @@ program dump_profiles
    end if
    nr = pf%nx
    allocate(r_axis(nr), z_axis(pf%ny), plane(nr, pf%ny, nchosen))
-   do i = 1, nr
-      r_axis(i) = (real(i, dp) - 0.5_dp) * pf%prob_hi(1) / real(nr, dp)
-   end do
-   do j = 1, pf%ny
-      z_axis(j) = (real(j, dp) - 0.5_dp) * pf%prob_hi(2) / real(pf%ny, dp)
-   end do
+   call cell_centres(pf%prob_lo(1), pf%prob_hi(1), nr, r_axis)
+   call cell_centres(pf%prob_lo(2), pf%prob_hi(2), pf%ny, z_axis)
    plane(:, :, 1) = pf%data(:, :, 1)
    call free_plotfile(pf)
 
@@ -132,6 +139,10 @@ program dump_profiles
       call read_plotfile(trim(paths(chosen(it))), pf, ierr, want)
       if (ierr /= 0) then
          write(*,'(a,a)') 'ERROR: cannot read ', trim(paths(chosen(it)))
+         stop 1
+      end if
+      if (pf%nx /= nr .or. pf%ny /= size(z_axis)) then
+         write(*,'(a,a)') 'ERROR: grid changed in ', trim(paths(chosen(it)))
          stop 1
       end if
       plane(:, :, it) = pf%data(:, :, 1)
@@ -148,32 +159,5 @@ program dump_profiles
    write(*,'(a,i0,a,a,a,a)') 'wrote ', nchosen, ' slices of ', trim(field), &
                              ' to ', trim(outdir)//'/field_'// &
                              trim(field)//'.dat'
-
-contains
-
-   !> Indices that sort `values` into increasing order, by insertion.
-   !>
-   !> A record holds at most a few hundred snapshots, so the quadratic cost is irrelevant and the absence of a dependency is worth more than the asymptotics.
-   subroutine sort_index(values, m, idx)
-      real(dp), intent(in) :: values(:)
-      integer, intent(in) :: m
-      integer, allocatable, intent(out) :: idx(:)
-      integer :: a, b, key
-
-      allocate(idx(m))
-      do a = 1, m
-         idx(a) = a
-      end do
-      do a = 2, m
-         key = idx(a)
-         b = a - 1
-         do while (b >= 1)
-            if (values(idx(b)) <= values(key)) exit
-            idx(b + 1) = idx(b)
-            b = b - 1
-         end do
-         idx(b + 1) = key
-      end do
-   end subroutine sort_index
 
 end program dump_profiles

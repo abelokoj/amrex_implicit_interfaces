@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Figures for the modal extraction: spectrum, amplitudes and convergence.
 
 The growth rate reported by this study is obtained from a decomposition of a snapshot subspace, yet the decomposition itself appears nowhere in the figures. A reader is asked to accept a number without seeing the spectrum it came from, and cannot tell whether the physical mode was cleanly separated from the numerical ones or merely happened to be the largest. These three figures supply that evidence.

@@ -1,6 +1,6 @@
 !> Native AMReX plotfile reader.
 !>
-!> The Python implementation delegates plotfile parsing to yt.  There is no equivalent Fortran library, so this module parses the format directly. That makes it the highest-risk component here, and it is consequently the most heavily tested: tests/test_plotfile.f90 writes plotfiles in the real on-disk format and reads them back, and the same synthetic files are cross-checked against yt in the Python tree.
+!> The Python implementation delegates plotfile parsing to yt.  There is no equivalent Fortran library, so this module parses the format directly. That makes it the highest-risk component here, and it is consequently the most heavily tested: tests/plotfile_writer_mod.f90 writes plotfiles in the real on-disk format, and test_end_to_end and test_bundle read them back, including multi-box and big-endian files; the same synthetic files are cross-checked against yt in the Python tree.
 !>
 !> Format (AMReX WriteMultiLevelPlotfile, as produced when the deck sets ns.visual_nddata_format = 1):
 !>
@@ -19,6 +19,7 @@
 !> Restrictions, matching the recommended LSA configuration (amr.max_level = 0): single level, 2-D, double precision.  Multiple grids per level ARE supported, so the reader works for any MPI decomposition.
 module plotfile_mod
    use, intrinsic :: iso_fortran_env, only: dp => real64, int64
+   use util_mod, only: argsort_int_asc
    implicit none
    private
 
@@ -54,10 +55,10 @@ contains
    function plotfile_step(path) result(step)
       character(len=*), intent(in) :: path
       integer :: step
-      integer :: i, j, n, base
+      integer :: i, j, n, base, ios
       character(len=MAX_NAME) :: nm
 
-      ! strip any directory component
+      ! strip any directory component and a trailing slash
       nm = path
       base = 0
       do i = len_trim(path), 1, -1
@@ -74,41 +75,49 @@ contains
          if (nm(j:j) < '0' .or. nm(j:j) > '9') exit
          j = j - 1
       end do
-      if (j == n) then
-         step = -1
+      if (j == n .or. n - j > 9) then
+         step = -1                    ! no digits, or too many for an integer
       else
-         read(nm(j+1:n), *) step
+         read(nm(j+1:n), *, iostat=ios) step
+         if (ios /= 0) step = -1
       end if
    end function plotfile_step
 
    !> List plotfile directories under `dir`, sorted by step number.
    !>
-   !> Uses a directory listing captured to a temporary file, because standard Fortran has no directory-traversal intrinsic.
+   !> Uses a directory listing captured to a temporary file, because standard Fortran has no directory-traversal intrinsic. Three things are guarded that were not before.
+   !>
+   !> The directory and prefix are single-quoted for the shell. Unquoted, a path containing a space, such as a OneDrive folder named "01 FSU Grad School", was split into two words and the listing came back empty or wrong.
+   !>
+   !> Only directories whose name is exactly the prefix followed by digits are accepted. The glob prefix[0-9]* also matches names such as nddataPLT00100.old or a file of that stem, and plotfile_step would then have read a wrong step number or -1.
+   !>
+   !> The temporary file is named from the system clock as well as a random number, and placed under $TMPDIR when that is set (Slurm sets a per-job TMPDIR on many clusters). The random tag alone depends on how the compiler seeds random_number; a compiler that seeds it identically on every run would give concurrent array tasks on one node the same file name.
    subroutine find_plotfiles(dir, paths, nfound, prefix)
       character(len=*), intent(in) :: dir
       character(len=MAX_NAME), allocatable, intent(out) :: paths(:)
       integer, intent(out) :: nfound
       character(len=*), intent(in), optional :: prefix
 
-      character(len=16) :: pfx
-      character(len=MAX_NAME) :: tmpfile, line
+      character(len=64) :: pfx
+      character(len=MAX_NAME) :: tmpfile, line, tmpdir
       character(len=MAX_NAME), allocatable :: tmp(:)
       integer, allocatable :: steps(:), order(:)
-      integer :: u, ios, n, i, pid
-      character(len=32) :: pidstr
+      integer :: u, ios, n, i, tlen, tstat
+      character(len=64) :: tag
 
       ! Default confirmed by running the solver: with ns.visual_nddata_format=1 it writes nddataPLT00000023, NOT plt00023, and it does not honour amr.plot_file.
       pfx = 'nddataPLT'
       if (present(prefix)) pfx = prefix
 
-      call get_pid(pid)
-      write(pidstr, '(i0)') pid
-      tmpfile = '/tmp/.lsa_plt_list_' // trim(pidstr)
+      call unique_tag(tag)
+      call get_environment_variable('TMPDIR', tmpdir, tlen, tstat)
+      if (tstat /= 0 .or. tlen == 0) tmpdir = '/tmp'
+      tmpfile = trim(tmpdir) // '/.lsa_plt_list_' // trim(tag)
 
-      ! -d lists directories only; 2>/dev/null suppresses "no match"
+      ! The trailing slash restricts the match to directories; 2>/dev/null suppresses "no match".
       call execute_command_line( &
-         'ls -d ' // trim(dir) // '/' // trim(pfx) // '[0-9]* ' // &
-         '2>/dev/null > ' // trim(tmpfile))
+         'ls -d ' // shell_quote(trim(dir)) // '/' // shell_quote(trim(pfx)) &
+         // '[0-9]*/ 2>/dev/null > ' // shell_quote(trim(tmpfile)))
 
       n = 0
       open(newunit=u, file=trim(tmpfile), status='old', action='read', &
@@ -131,11 +140,16 @@ contains
          read(u, '(a)', iostat=ios) line
          if (ios /= 0) exit
          if (len_trim(line) == 0) cycle
+         ! strip the trailing slash that ls -d adds for directories
+         if (line(len_trim(line):len_trim(line)) == '/') &
+            line(len_trim(line):len_trim(line)) = ' '
+         if (.not. is_plotfile_name(line, trim(pfx))) cycle
          i = i + 1
          tmp(i) = line
          steps(i) = plotfile_step(line)
       end do
       close(u, status='delete')
+      n = i
 
       allocate(order(max(n,1)))
       call argsort_int_asc(steps(1:n), order(1:n))
@@ -146,36 +160,51 @@ contains
       nfound = n
    end subroutine find_plotfiles
 
-   subroutine get_pid(pid)
-      integer, intent(out) :: pid
-      integer :: u, ios
-      real :: r
-      ! getpid() is a GNU extension; fall back on a random tag so that concurrent runs do not collide on the temporary listing file.
-      call random_number(r)
-      pid = int(r * 1.0e6) + 1
-      u = 0; ios = 0
-   end subroutine get_pid
+   !> True when the last path component is exactly `pfx` followed by one or more digits.
+   pure logical function is_plotfile_name(path, pfx)
+      character(len=*), intent(in) :: path, pfx
+      integer :: i, base, n, lp
+      is_plotfile_name = .false.
+      n = len_trim(path)
+      base = index(path(1:n), '/', back=.true.)
+      lp = len(pfx)
+      if (n - base <= lp) return
+      if (path(base+1:base+lp) /= pfx) return
+      do i = base + lp + 1, n
+         if (path(i:i) < '0' .or. path(i:i) > '9') return
+      end do
+      is_plotfile_name = .true.
+   end function is_plotfile_name
 
-   pure subroutine argsort_int_asc(v, idx)
-      integer, intent(in)  :: v(:)
-      integer, intent(out) :: idx(:)
-      integer :: i, j, key
-      do i = 1, size(v)
-         idx(i) = i
+   !> Wrap text in single quotes for /bin/sh, escaping any embedded single quote as '\''.
+   pure function shell_quote(text) result(q)
+      character(len=*), intent(in) :: text
+      character(len=:), allocatable :: q
+      integer :: i
+      q = "'"
+      do i = 1, len(text)
+         if (text(i:i) == "'") then
+            q = q // "'\''"
+         else
+            q = q // text(i:i)
+         end if
       end do
-      do i = 2, size(v)
-         key = idx(i)
-         j = i - 1
-         do while (j >= 1)
-            if (v(idx(j)) <= v(key)) exit
-            idx(j+1) = idx(j)
-            j = j - 1
-         end do
-         idx(j+1) = key
-      end do
-   end subroutine argsort_int_asc
+      q = q // "'"
+   end function shell_quote
+
+   !> A tag for temporary file names that differs between concurrent processes: the system clock count joined to a random integer.
+   subroutine unique_tag(tag)
+      character(len=*), intent(out) :: tag
+      integer(int64) :: count
+      real :: r
+      call system_clock(count)
+      call random_number(r)
+      write(tag, '(i0,a,i0)') count, '_', int(r * 1.0e9)
+   end subroutine unique_tag
 
    !> Read a plotfile.  ierr is 0 on success.
+   !>
+   !> Besides the format errors detected while parsing, two consistency errors are reported: 602 when a box listed in Cell_H lies partly outside the domain index space (the data would otherwise be written out of bounds or wrapped), and 13 when the boxes do not cover the whole domain. The array is zero-filled before the boxes are read, so an uncovered region used to come back as a field of zeros, indistinguishable from a quiescent flow.
    subroutine read_plotfile(path, pf, ierr, want_names)
       character(len=*), intent(in) :: path
       type(plotfile_t), intent(out) :: pf
@@ -192,6 +221,7 @@ contains
       character(len=MAX_NAME), allocatable :: gfile(:)
       integer :: sel_ncomp
       integer, allocatable :: sel(:)
+      logical, allocatable :: covered(:,:)
 
       ierr = 0
       pf%path = path
@@ -293,10 +323,17 @@ contains
                        ngrids, ncomp, ierr)
       if (ierr /= 0) return
 
-      allocate(pf%data(nx, ny, sel_ncomp))
+      allocate(pf%data(nx, ny, sel_ncomp), covered(nx, ny))
       pf%data = 0.0_dp
+      covered = .false.
 
       do ig = 1, ngrids
+         if (any(glo(:,ig) < lo) .or. any(ghi(:,ig) > hi) .or. &
+             any(ghi(:,ig) < glo(:,ig))) then
+            ierr = 602; return                 ! box outside the domain
+         end if
+         covered(glo(1,ig)-lo(1)+1:ghi(1,ig)-lo(1)+1, &
+                 glo(2,ig)-lo(2)+1:ghi(2,ig)-lo(2)+1) = .true.
          ! strip the trailing "/Cell" to get the containing directory
          call dirname(leveldir, fabfile)
          fabfile = trim(fabfile) // '/' // trim(gfile(ig))
@@ -304,6 +341,9 @@ contains
                             lo, ncomp, sel, pf%data, ierr)
          if (ierr /= 0) return
       end do
+      if (.not. all(covered)) then
+         ierr = 13; return                     ! boxes leave part of the domain empty
+      end if
    end subroutine read_plotfile
 
    subroutine dirname(path, dir)
@@ -481,15 +521,17 @@ contains
          if (n > 1000) then; ierr = 611; return; end if
       end do
 
-      ! Endianness lives in the SECOND "(8, ( ... ))" block of the real descriptor: descending "8 7 6 5 4 3 2 1" is little endian, ascending "1 2 3 4 5 6 7 8" is big endian.
+      ! Endianness lives in the SECOND "(8, ( ... ))" block of the real descriptor: descending "8 7 6 5 4 3 2 1" is little endian, ascending "1 2 3 4 5 6 7 8" is big endian. The leading 8 of that block is the size of a real in bytes. A file written with fab.precision = FLOAT has 4 there; it was previously read as if it held doubles, which gives garbage without any error, so anything other than 8-byte reals is now refused (ierr 612), as is a header whose descriptor cannot be found (613).
       p1 = index(hdr(1:n), '),(')
-      if (p1 > 0) then
-         p2 = index(hdr(p1:n), '(8, (')
-         if (p2 > 0) then
-            p2 = p1 + p2 + 4
-            little = (hdr(p2:p2) == '8')
-         end if
+      if (p1 == 0) then
+         ierr = 613; return
       end if
+      p2 = index(hdr(p1:n), '(8, (')
+      if (p2 == 0) then
+         ierr = 612; return
+      end if
+      p2 = p1 + p2 + 4
+      little = (hdr(p2:p2) == '8')
    end subroutine scan_fab_header
 
    !> Reverse the byte order of an array of doubles.
@@ -497,7 +539,7 @@ contains
       real(dp), intent(inout) :: a(:)
       integer(int64) :: t
       integer :: i
-      integer(int64) :: b(8), v
+      integer(int64) :: v
       do i = 1, size(a)
          t = transfer(a(i), t)
          v = 0_int64
@@ -510,7 +552,6 @@ contains
          v = ior(iand(ishft(t, -40), int(z'000000000000FF00', int64)), v)
          v = ior(iand(ishft(t, -56), int(z'00000000000000FF', int64)), v)
          a(i) = transfer(v, a(i))
-         b = 0_int64
       end do
    end subroutine byteswap8
 

@@ -148,32 +148,3 @@ res08.base     0.7   0.0     8   4.0   5.0   120
 # label        kr0   eps    cells  rmax  n_periods  snapshots
   pinch16      0.7   2e-2    16    4.0     6.0        240
   pinch32      0.7   2e-2    32    4.0     6.0        240
-
-# ---------------------------------------------------------------------
-# Measurement cases. These replace res08/res16/res32 as the source of the
-# quoted growth rate, and they differ in one respect that matters: the
-# perturbation amplitude is 5e-3 rather than 2e-2.
-#
-# The window in which a rate may be fitted is bounded on both sides. It opens
-# when the modal transient has decayed and closes when the amplitude leaves
-# the linear range, taken at 0.1 r0. Those bounds move in opposite directions
-# as the amplitude rises: at 2e-2 the transient falls below 5 per cent only at
-# t = 6.7, while the amplitude reaches 0.1 r0 at t = 6.8, so the window is
-# empty and no rate from those runs is clean. At 5e-3 the amplitude does not
-# reach 0.1 r0 until t = 10.6, by which time the transient is down to about
-# 1 per cent, so a usable window exists.
-#
-# n_periods = 3.5 places the stop time at t = 10.6, which is where that window
-# closes. A longer run adds only nonlinear data that every fit must discard,
-# so these are cheaper than the 5.0 cases they replace.
-#
-# The amplitude is still comfortably above the noise floor: 5e-3 is 4.7 per
-# cent of a cell width at 8 cells per radius and 19 per cent at 32, against a
-# level-set interface located by sub-cell interpolation. Compare against
-# meas08.base, which carries no imposed mode and measures that floor directly.
-#
-# label        kr0   eps    cells  rmax  n_periods  snapshots
-  meas08       0.7   5e-3     8    4.0     3.5        160
-  meas16       0.7   5e-3    16    4.0     3.5        160
-  meas32       0.7   5e-3    32    4.0     3.5        160
-  meas08.base  0.7   0.0      8    4.0     3.5        160

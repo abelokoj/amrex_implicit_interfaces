@@ -40,7 +40,7 @@ Then, from this directory:
 ```bash
 make          # produces bin/make_inputs, bin/run_lsa, bin/dump_amplitude,
               # bin/dump_profiles
-make test     # 169 assertions across five test programs
+make test     # 291 assertions across seven test programs
 ```
 
 The test suite must be run from this directory, since the deck-generation and end-to-end tests read `inputs/inputs_rayleigh_template.txt` by relative path.
@@ -156,7 +156,7 @@ LSA_Rayleigh_Fortran/
         benchmark_jvp.py          cost, with the machine recorded
         plot_schematic.py         the twin-run architecture, drawn
         machine_info.py           machine and run provenance
-    tests/                        169 assertions, five programs
+    tests/                        291 assertions, seven programs
     plotting/                     figure scripts and house style, Python
     full_analysis.txt             every calculation of the study, one per line
     scripts/                      sweep runner and single-case driver
@@ -169,15 +169,17 @@ LSA_Rayleigh_Fortran/
 
 ## Verification
 
-The test suite comprises 169 assertions and completes in a few seconds.
+The test suite comprises 291 assertions in seven programs and completes in a few seconds. Each run writes its scratch files to a private directory under `$TMPDIR` (or `/tmp`) whose name deliberately contains a space, so that two runs on one shared login node cannot collide and every test that reads plotfiles also proves that paths with spaces work.
 
-The dispersion relation is checked in 43 assertions. The modified Bessel functions are compared against trapezoidal quadrature of the integral representation rather than against the same power series, which would be circular, and the assembled growth rate is compared against the utility distributed with the solver.
+The dispersion relation is checked in 72 assertions. The modified Bessel functions are compared against trapezoidal quadrature of the integral representation rather than against the same power series, which would be circular, and the assembled growth rate is compared against the utility distributed with the solver. Chandrasekhar's exact viscous relation is checked against an independent scipy solution at four (x, Oh) pairs to 1e-9 and at two high-Ohnesorge points, against the long-wave formula, and in its inviscid limit; the two-fluid inviscid relation and the Bessel-function ratios it uses are checked against scipy as well.
 
-The decomposition is checked in 20 assertions, recovering planted growth rates and frequencies to approximately $10^{-8}$ for mixed stationary and oscillatory spectra, together with rank truncation and input validation.
+The decomposition is checked in 32 assertions, recovering planted growth rates and frequencies to approximately $10^{-8}$ for mixed stationary and oscillatory spectra, together with rank truncation, a requested rank above the numerical rank, an all-zero and a zero-first-snapshot subspace, the NaN returned when no mode survives the filters, and input validation.
 
-The proportionality test is checked in 38 assertions, including the separation of nonlinear contamination from round-off and the twin invariant on generated decks.
+The proportionality test is checked in 48 assertions, including the separation of nonlinear contamination from round-off, runs whose snapshot times do not line up index by index, a zero first snapshot, a failed growth-rate fit, and the twin invariant on generated decks.
 
-The end-to-end path is checked in 37 assertions. Synthetic plotfiles written in the genuine on-disk format are read back through the production parser, differenced and decomposed, recovering the exact Rayleigh growth rate to $10^{-6}$. The planted base-state drift is two orders of magnitude larger than the perturbation, so the test fails if the twin subtraction is omitted or the snapshots are mispaired.
+The end-to-end path is checked in 37 assertions, and the interface-mode observable in a further 32 (test_interface): radius and amplitude against a planted interface, missing columns, phase, an exact zero of the level set, a domain not starting at zero, a growth record with multi-box and big-endian plotfiles mixed in, decoy plotfile names, a plotfile whose boxes leave a hole, and single-precision data. Synthetic plotfiles written in the genuine on-disk format are read back through the production parser, differenced and decomposed, recovering the exact Rayleigh growth rate to $10^{-6}$. The planted base-state drift is two orders of magnitude larger than the perturbation, so the test fails if the twin subtraction is omitted or the snapshots are mispaired.
+
+The campaign features are checked in 39 assertions (test_campaign): the admissible-window analysis of an amplitude record against a cosh startup, the DMD reduced-map residual, the lossless perturbation export and the DMD archive, the volume-weighted inner product, the signed Fourier coefficients and mean(r²), and the long-box and ε = cΔr deck options.
 
 The plotfile parser carries the greatest risk of any component here, since no library equivalent to `yt` exists for Fortran. Confidence rests on three-way interoperability: a plotfile written by the Fortran writer is read correctly by `yt`; a plotfile written by the Python implementation is read correctly by this parser; and the writer and parser round-trip in both byte orders. During the analysis reported in `analysis_report.typ` this parser produced the amplitude records on a machine where `yt` was unavailable, which exercised the dependency-free path in earnest rather than only in test.
 

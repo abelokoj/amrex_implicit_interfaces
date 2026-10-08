@@ -79,7 +79,7 @@ if ! make >/dev/null; then
   echo "error: build failed; nothing submitted" >&2
   exit 1
 fi
-for prog in make_inputs run_lsa dump_amplitude; do
+for prog in make_inputs run_lsa dump_amplitude dump_profiles; do
   [[ -x "bin/$prog" ]] || { echo "error: bin/$prog missing after build" >&2; exit 1; }
 done
 
@@ -87,7 +87,10 @@ echo "submitting $NCASE case(s) from $CASEFILE"
 echo "  $NPROCS rank(s) per case, at most $THROTTLE at once"
 echo "  account $ACCOUNT, wall-clock limit $WALLTIME per task"
 
-sbatch --array="1-${NCASE}%${THROTTLE}" \
+# --parsable makes sbatch print only the job ID, which is echoed on the last line as "array job <ID>" so that scripts/submit_campaign.sh can make the analysis job wait for it. DEPEND, if set, is passed as --dependency (for example DEPEND=afterany:123456).
+DEP_OPT=""
+[[ -n "${DEPEND:-}" ]] && DEP_OPT="--dependency=$DEPEND"
+jobid=$(sbatch --parsable $DEP_OPT --array="1-${NCASE}%${THROTTLE}" \
        --job-name="lsa_$(basename "$CASEFILE" .txt)" \
        --ntasks="$NPROCS" $PACK_OPT \
        --time="$WALLTIME" \
@@ -96,4 +99,6 @@ sbatch --array="1-${NCASE}%${THROTTLE}" \
        --error="runs/array/task-%A_%a.err" \
        --mail-type=END,FAIL \
        --export=ALL,LSA_CASEFILE="$CASEFILE" \
-       "$HERE/scripts/_array_task.sh"
+       "$HERE/scripts/_array_task.sh")
+jobid="${jobid%%;*}"
+echo "array job $jobid"

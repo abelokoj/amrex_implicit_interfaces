@@ -14,6 +14,7 @@ program test_end_to_end
    use nsmfp_mod
    use dmd_mod
    use dispersion_mod, only: growth_rate, PI
+   use util_mod, only: UNSET
    implicit none
 
    integer, parameter :: NX = 10, NY = 32, NSNAP = 60
@@ -32,6 +33,7 @@ program test_end_to_end
    real(dp) :: t, growth, expected0, drift_norm
    character(len=MAX_NAME), allocatable :: paths(:)
    integer :: nfound
+   character(len=512) :: sroot
 
    lambda = 2.0_dp * PI / (KR0 / R0)
    sexact = growth_rate(KR0/R0, R0, 1.0_dp, 1.0_dp)
@@ -39,11 +41,12 @@ program test_end_to_end
    want(1) = 'x_velocity';  want(2) = 'y_velocity'
    lo = [0.0_dp, 0.0_dp]
    hi = [4.0_dp*R0, lambda]
-   pdir = '/tmp/lsa_e2e/pert'
-   bdir = '/tmp/lsa_e2e/base'
+   sroot = scratch_root()
+   pdir = trim(sroot)//'/lsa_e2e/pert'
+   bdir = trim(sroot)//'/lsa_e2e/base'
 
-   call execute_command_line('rm -rf /tmp/lsa_e2e')
-   call execute_command_line('mkdir -p '//trim(pdir)//' '//trim(bdir))
+   call execute_command_line("rm -rf '"//trim(sroot)//"/lsa_e2e'")
+   call execute_command_line("mkdir -p '"//trim(pdir)//"' '"//trim(bdir)//"'")
 
    call build_shapes()
    call write_runs()
@@ -73,6 +76,7 @@ program test_end_to_end
    ! Guard: if assembly failed, X is unallocated and every later check would dereference it.  Stop cleanly rather than segfaulting on a bad diagnosis.
    if (ierr /= 0) then
       write(*,'(a)') '  cannot continue without a subspace'
+      call execute_command_line("rm -rf '"//trim(sroot)//"'")
       call summary('test_end_to_end')
    end if
    call check_close(dt_out, DT, 1.0e-12_dp, 'uniform dt detected')
@@ -88,7 +92,7 @@ program test_end_to_end
 
    call section('growth rate from the norm fit')
    call perturbation_norms(X, norms)
-   call fit_exponential_growth(times, norms, times(1), -1.0_dp, &
+   call fit_exponential_growth(times, norms, times(1), UNSET, &
                                slope, intercept, r2, ierr)
    call check_int(ierr, 0, 'fit succeeds')
    call check_close_rel(slope, sexact, 1.0e-8_dp, &
@@ -141,6 +145,8 @@ program test_end_to_end
    call test_missing_dir()
    call test_nonuniform()
 
+   ! The scratch directory is private to this run, so removing it cannot disturb a concurrent one.
+   call execute_command_line("rm -rf '"//trim(sroot)//"'")
    call summary('test_end_to_end')
 
 contains
@@ -205,12 +211,13 @@ contains
       nm(1) = 'x_velocity'
       l = [0.0_dp,0.0_dp]; h = [1.0_dp,1.0_dp]
       a = 1.0_dp; b = 1.0_dp
-      call execute_command_line('rm -rf /tmp/lsa_gm && mkdir -p /tmp/lsa_gm/a /tmp/lsa_gm/b')
-      call write_plotfile('/tmp/lsa_gm/a/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
-      call write_plotfile('/tmp/lsa_gm/a/nddataPLT00010', a, nm, DT, 10, l, h)
-      call write_plotfile('/tmp/lsa_gm/b/nddataPLT00000', b, nm, 0.0_dp, 0, l, h)
-      call write_plotfile('/tmp/lsa_gm/b/nddataPLT00010', b, nm, DT, 10, l, h)
-      call build_snapshot_matrix('/tmp/lsa_gm/a', '/tmp/lsa_gm/b', nm, &
+      call execute_command_line("rm -rf '"//trim(sroot)//"/lsa_gm' && mkdir -p '"// &
+         trim(sroot)//"/lsa_gm/a' '"//trim(sroot)//"/lsa_gm/b'")
+      call write_plotfile(trim(sroot)//'/lsa_gm/a/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_gm/a/nddataPLT00010', a, nm, DT, 10, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_gm/b/nddataPLT00000', b, nm, 0.0_dp, 0, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_gm/b/nddataPLT00010', b, nm, DT, 10, l, h)
+      call build_snapshot_matrix(trim(sroot)//'/lsa_gm/a', trim(sroot)//'/lsa_gm/b', nm, &
                                  0, 1, 0, XX, tt, dd, e, verbose=.false.)
       call check_int(e, 5, 'grid mismatch is rejected')
    end subroutine test_grid_mismatch
@@ -224,12 +231,13 @@ contains
       nm(1) = 'x_velocity'
       l = [0.0_dp,0.0_dp]; h = [1.0_dp,1.0_dp]
       a = 1.0_dp
-      call execute_command_line('rm -rf /tmp/lsa_tm && mkdir -p /tmp/lsa_tm/a /tmp/lsa_tm/b')
-      call write_plotfile('/tmp/lsa_tm/a/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
-      call write_plotfile('/tmp/lsa_tm/a/nddataPLT00010', a, nm, 0.05_dp, 10, l, h)
-      call write_plotfile('/tmp/lsa_tm/b/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
-      call write_plotfile('/tmp/lsa_tm/b/nddataPLT00010', a, nm, 0.07_dp, 10, l, h)
-      call build_snapshot_matrix('/tmp/lsa_tm/a', '/tmp/lsa_tm/b', nm, &
+      call execute_command_line("rm -rf '"//trim(sroot)//"/lsa_tm' && mkdir -p '"// &
+         trim(sroot)//"/lsa_tm/a' '"//trim(sroot)//"/lsa_tm/b'")
+      call write_plotfile(trim(sroot)//'/lsa_tm/a/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_tm/a/nddataPLT00010', a, nm, 0.05_dp, 10, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_tm/b/nddataPLT00000', a, nm, 0.0_dp, 0, l, h)
+      call write_plotfile(trim(sroot)//'/lsa_tm/b/nddataPLT00010', a, nm, 0.07_dp, 10, l, h)
+      call build_snapshot_matrix(trim(sroot)//'/lsa_tm/a', trim(sroot)//'/lsa_tm/b', nm, &
                                  0, 1, 0, XX, tt, dd, e, verbose=.false.)
       call check_int(e, 5, 'time mismatch is rejected')
    end subroutine test_time_mismatch
@@ -240,7 +248,7 @@ contains
       real(dp) :: dd
       integer :: e
       nm(1) = 'x_velocity'
-      call build_snapshot_matrix('/tmp/lsa_nope_a', '/tmp/lsa_nope_b', nm, &
+      call build_snapshot_matrix(trim(sroot)//'/lsa_nope_a', trim(sroot)//'/lsa_nope_b', nm, &
                                  0, 1, 0, XX, tt, dd, e, verbose=.false.)
       call check_int(e, 1, 'missing directory is rejected')
    end subroutine test_missing_dir

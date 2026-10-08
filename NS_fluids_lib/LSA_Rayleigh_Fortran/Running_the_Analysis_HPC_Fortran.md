@@ -134,6 +134,8 @@ The checkpoint interval must be small enough that a checkpoint is written within
 
 The wall-clock limit requested must be an honest overestimate. Underestimating kills the job; overestimating by a wide margin lengthens the wait in queue. Better to overestimate than to underestimate.
 
+Three safeguards in `scripts/run_all.sh` (added 2026-10-07) make the restart itself trustworthy. A restart uses the newest checkpoint that has a `Header` file, chosen in numeric order (`sort -V`), so a checkpoint left half-written by a time limit or a pre-emption is skipped and `chk100000` is correctly taken as newer than `chk99950`. A case is recorded as `ok` only when it reached the deck's `max_step` or its last snapshot lies within one plot interval of `stop_time`; a case that stopped short is recorded as `incomplete`, its partial record is kept as `<label>.partial.dat`, and the next submission resumes it from its checkpoint instead of skipping it. And the failure count that sets the job's exit status considers only the rows the current job added to the summary, so an old failure does not make every later job report failure. After resubmitting an array, `scripts/merge_summaries.sh` keeps only the newest row for each case, in order of array job ID; `scripts/merge_summaries.sh JOBID` merges a single array job.
+
 ## 7. The sequential route
 
 One job, every case in order:
@@ -232,7 +234,7 @@ The scheduler sends an electronic message when a job ends, whether it succeeded 
 
 ```bash
 more slurm-123456.out
-less runs/slurm-123456.out                   # where submit_hpc.sh puts it
+less slurm-lsa_rayleigh-123456.out           # where submit_hpc.sh puts it (the submission directory)
 less runs/array/task-123456_3.out            # task 3 of an array
 ```
 
@@ -244,7 +246,7 @@ Three files answer different questions and it is worth knowing which to open. Th
 
 An array in which one task runs normally and the rest exit after two or three seconds has not hit a resource problem; the environment evidently works, since one task is using it. Read `runs/array/run_JOBID_N.log` first, because it distinguishes the two cases that look alike from outside. A task that never generated its deck was starved of the analysis tools; a task that generated its deck and then reported `step 0` reached the solver and the solver never started, in which case the reason is in `runs/LABEL/solver.err` and nowhere else.
 
-The most common cause of the second is submitting the array from inside an existing allocation. The submit scripts pass `--export=ALL`, so the outer job's Slurm environment travels with the new one, and a nested `srun` that inherits another job's identifiers attempts to create its step in that job and is cancelled at once. Nothing the task script prints reveals this, since the task itself started perfectly well. The submit scripts now refuse to run when `SLURM_JOB_ID` is already set, and the task script clears the inherited step-level variables; submit from a login node.
+The most common cause of the second is submitting the array from inside an existing allocation. The submit scripts pass `--export=ALL`, so the outer job's Slurm environment travels with the new one, and a nested `srun` that inherits another job's identifiers attempts to create its step in that job and is cancelled at once. Nothing the task script prints reveals this, since the task itself started perfectly well. `submit_hpc_array.sh`, which runs on the login node, refuses to run when `SLURM_JOB_ID` is already set; `submit_hpc.sh` and the task script, which run inside the job where Slurm always sets that variable, instead clear the inherited step-level variables. Submit from a login node.
 
 The first has two possible collisions, both now prevented.
 

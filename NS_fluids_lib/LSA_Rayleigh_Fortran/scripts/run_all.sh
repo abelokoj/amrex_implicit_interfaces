@@ -31,7 +31,8 @@ cd "$HERE"
 
 CASEFILE="${1:-full_analysis.txt}"
 NPROCS="${2:-1}"
-EXE="${3:-../amr2d.gnu.MPI.ex}"
+# The solver: the third argument, else $SOLVER_EXE, else ../amr2d.gnu.MPI.ex (this directory placed inside NS_fluids_lib). SOLVER_EXE lets a clone of the analysis repository live anywhere, e.g. export SOLVER_EXE=$AII/NS_fluids_lib/amr2d.gnu.MPI.ex.
+EXE="${3:-${SOLVER_EXE:-../amr2d.gnu.MPI.ex}}"
 
 # Launcher. Set LAUNCHER=srun under Slurm; see the header of this script.
 LAUNCHER="${LAUNCHER:-mpirun}"
@@ -86,6 +87,8 @@ if [[ ! -x ./bin/make_inputs || ! -x ./bin/dump_amplitude || ! -x ./bin/dump_pro
 fi
 
 [[ -f "$SUMMARY" ]] || printf 'label\tkr0\teps\tcells\trmax\tstatus\tsteps\tt_final\trecord\n' > "$SUMMARY"
+# The summary is append-only and survives restarts, so the failure count at the end must consider only the rows this invocation adds. Counting the whole file kept a failure from an earlier attempt alive after the case had been rerun successfully, and every later job then exited non-zero.
+SUMMARY_START=$(wc -l < "$SUMMARY")
 
 if (( NPROCS > 1 )); then
   if [[ "$LAUNCHER" == mpirun* ]] && \
@@ -134,6 +137,36 @@ decompose () {
   echo "$smallest $smallest_boxes"
 }
 
+# ---------------------------------------------------------------------
+# Provenance. The September 2026 evidence report could not say which solver build, rank count or deck produced each archived record (its section 11.4). Every invocation now appends a block to runs/<label>/manifest.txt recording exactly that, so that a result can be traced and a twin can be checked against its perturbed partner.
+# ---------------------------------------------------------------------
+write_manifest () {
+  local dir="$1" label="$2" mgs="$3" ranks="$4" commit="unknown" exe_sum="unknown" deck_sum="unknown"
+  commit=$(git -C "$(dirname "$EXE")" rev-parse HEAD 2>/dev/null || echo unknown)
+  exe_sum=$(md5sum "$EXE" 2>/dev/null | awk '{print $1}')
+  deck_sum=$(md5sum "$dir/inputs" 2>/dev/null | awk '{print $1}')
+  {
+    echo "--- $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "label           = $label"
+    echo "case_line       = $CASE_LINE"
+    echo "host            = $(hostname 2>/dev/null)"
+    echo "slurm_job       = ${SLURM_JOB_ID:-none} array=${SLURM_ARRAY_JOB_ID:-none}_${SLURM_ARRAY_TASK_ID:-none}"
+    echo "launcher        = $LAUNCHER $LAUNCHER_OPTS"
+    echo "mpi_ranks       = $ranks"
+    echo "max_grid_size   = $mgs"
+    echo "solver          = $EXE"
+    echo "solver_md5      = ${exe_sum:-unknown}"
+    echo "solver_commit   = $commit"
+    echo "deck_md5        = ${deck_sum:-unknown}"
+    echo "solver_opts     = $SOLVER_OPTS amr.check_int=$CHECK_INT"
+    if type module >/dev/null 2>&1; then
+      echo "modules         = $(module -t list 2>&1 | tr '\n' ' ')"
+    else
+      echo "modules         = (module command not available)"
+    fi
+  } >> "$dir/manifest.txt" 2>/dev/null
+}
+
 advance () {
   local dir="$1" deck="$2" label="$3"
   mkdir -p "$dir"
@@ -145,11 +178,18 @@ advance () {
     log "  $label: only $ranks box(es) available, running on $ranks rank(s) rather than $NPROCS" >&2
   fi
 
+  write_manifest "$dir" "$label" "$mgs" "$ranks"
+
   local prev=-1 now=0 attempt=0
   while (( attempt < 200 )); do
     attempt=$(( attempt + 1 ))
     local last restart=""
-    last=$(cd "$dir" && ls -d chk* 2>/dev/null | sort | tail -1)
+    # The newest complete checkpoint. sort -V orders the step numbers numerically, so chk100000 follows chk99950 once the step count gains a digit, where a plain sort would put it first and restart from an older state. A checkpoint is accepted only if its Header exists, because AMReX writes the Header last: a job stopped at its wall-clock limit or pre-empted on backfill2 while writing a checkpoint leaves a directory without one, and restarting from it would abort or read a half-written state.
+    # Only names that are chk followed by digits are considered, so that a renamed or temporary checkpoint directory (chk00100.old, chk00100.temp) can never be chosen.
+    last=$(cd "$dir" && for c in chk[0-9]*; do
+             [[ "$c" =~ ^chk[0-9]+$ && -d "$c" && -f "$c/Header" ]] \
+               && printf '%s\n' "$c"
+           done | sort -V | tail -1)
     [[ -n "$last" ]] && restart="amr.restart=$last"
 
     # stdin is redirected because mpirun would otherwise consume the case
@@ -186,6 +226,7 @@ advance () {
 # Main loop over the case file.
 # ---------------------------------------------------------------------
 while read -r label kr0 eps cells rmax nper snaps rest; do
+  CASE_LINE="$label $kr0 $eps $cells $rmax $nper $snaps ${rest:-}"
   # Skip blank lines and comments. The test is on the first field, so an
   # indented comment is handled as well as one in the first column.
   [[ -z "${label:-}" ]] && continue
@@ -197,7 +238,18 @@ while read -r label kr0 eps cells rmax nper snaps rest; do
     continue
   fi
 
-  log "$label: kr0=$kr0 eps=$eps cells=$cells rmax=$rmax periods=$nper"
+  log "$label: kr0=$kr0 eps=$eps cells=$cells rmax=$rmax periods=$nper ${rest:-}"
+
+  # Extra columns after the seventh are options. --twin-of LABEL is handled here; everything else is passed to make_inputs unchanged (for example --safety 0.125, --rho-g 1.225e-4, --mu-g 2.6e-5, --n-waves 8, --eps-cells 0.08), so that a case can vary any generator setting without a new column.
+  extra=""; twin_of=""
+  set -- ${rest:-}
+  while (( $# > 0 )); do
+    case "$1" in
+      --twin-of) twin_of="${2:-}"; shift 2 ;;
+      \#*) break ;;                       # trailing comment
+      *) extra="$extra $1"; shift ;;
+    esac
+  done
 
   # A label ending in .base denotes the unperturbed twin, for which the
   # amplitude field is meaningless and is forced to zero.
@@ -206,26 +258,49 @@ while read -r label kr0 eps cells rmax nper snaps rest; do
     *.base) eps_use="0.0" ;;
   esac
 
-  if ! ./bin/make_inputs single --kr0 "$kr0" --eps "$eps_use" \
-        --cells-per-r0 "$cells" --rmax "$rmax" --n-periods "$nper" \
-        --snapshots "$snaps" --outdir "$DECKDIR" >/dev/null 2>&1; then
-    log "$label: FAILED to generate deck"
-    printf '%s\t%s\t%s\t%s\t%s\tdeck_failed\t-\t-\t-\n' \
-      "$label" "$kr0" "$eps" "$cells" "$rmax" >> "$SUMMARY"
-    continue
+  if [[ -n "$twin_of" ]]; then
+    # The twin of an existing perturbed run is made from that run's own deck, with ns.radblob set to zero and nothing else changed. This is the only way to pair a new twin with a perturbed run made earlier, possibly by an older generator: regenerating the deck could differ in a setting that the case line does not record. The twin must also run on the same number of ranks as its partner; the partner's manifest is checked when it has one.
+    src="$RUNROOT/$twin_of/inputs"
+    if [[ ! -f "$src" ]]; then
+      log "$label: FAILED, --twin-of $twin_of but $src does not exist"
+      printf '%s\t%s\t%s\t%s\t%s\tdeck_missing\t-\t-\t-\n' \
+        "$label" "$kr0" "$eps" "$cells" "$rmax" >> "$SUMMARY"
+      continue
+    fi
+    mkdir -p "$RUNROOT/$label"
+    deck="$RUNROOT/$label/inputs.twin"
+    sed -e 's/^\(ns\.radblob[[:space:]]*=[[:space:]]*\)[^#]*/\10.0  /' "$src" > "$deck"
+    ndiff=$(diff <(grep -v '^[[:space:]]*#' "$src" | sed 's/[[:space:]]*#.*//') \
+                 <(grep -v '^[[:space:]]*#' "$deck" | sed 's/[[:space:]]*#.*//') | grep -c '^<' || true)
+    if [[ "$ndiff" != "1" ]]; then
+      log "$label: FAILED, twin deck differs from $src in $ndiff functional lines (expected exactly 1, ns.radblob)"
+      continue
+    fi
+    pr=$(awk -F'= *' '/^mpi_ranks/{r=$2} END{print r}' "$RUNROOT/$twin_of/manifest.txt" 2>/dev/null || true)
+    if [[ -n "$pr" ]]; then
+      want=$(decompose "$deck" "$NPROCS" | awk '{print $2}')
+      if [[ "$pr" != "$want" ]]; then
+        log "$label: WARNING, partner $twin_of ran on $pr rank(s) but this job would use $want; resubmit with $pr ranks or the twin subtraction is not exact"
+      fi
+    else
+      log "$label: note, $twin_of has no manifest; make sure this job uses the same rank count as it did (see scripts/inventory.sh)"
+    fi
+  else
+    if ! mi_out=$(./bin/make_inputs single --kr0 "$kr0" --eps "$eps_use" \
+          --cells-per-r0 "$cells" --rmax "$rmax" --n-periods "$nper" \
+          --snapshots "$snaps" --outdir "$DECKDIR" $extra 2>&1); then
+      log "$label: FAILED to generate deck: $(printf '%s' "$mi_out" | grep -i error | head -2 | tr '\n' ' ')"
+      printf '%s\t%s\t%s\t%s\t%s\tdeck_failed\t-\t-\t-\n' \
+        "$label" "$kr0" "$eps" "$cells" "$rmax" >> "$SUMMARY"
+      continue
+    fi
+    # The deck paths are read from make_inputs' own output (it prints the twin deck, then the perturbed one), rather than reconstructed here from the case line, which goes wrong as soon as the amplitude is set by --eps-cells.
+    case "$label" in
+      *.base) deck=$(printf '%s\n' "$mi_out" | grep -E '/inputs\.k[^ ]*\.base$' | head -1) ;;
+      *)      deck=$(printf '%s\n' "$mi_out" | grep -E '/inputs\.k[^ ]*\.eps[^ ]*$' | head -1) ;;
+    esac
   fi
-
-  # make_inputs names decks by wavenumber and amplitude; select the twin deck
-  # for a .base label and the perturbed deck otherwise.
-  ktag=$(printf '%s' "$kr0" | awk '{printf "%.10f", $1}' \
-         | sed -e 's/0*$//' -e 's/\.$//')
-  case "$label" in
-    *.base) deck="$DECKDIR/inputs.k${ktag}.base" ;;
-    *)      etag=$(printf '%s' "$eps_use" | awk '{printf "%.10f", $1}' \
-                   | sed -e 's/0*$//' -e 's/\.$//')
-            deck="$DECKDIR/inputs.k${ktag}.eps${etag}" ;;
-  esac
-  if [[ ! -f "$deck" ]]; then
+  if [[ -z "$deck" || ! -f "$deck" ]]; then
     log "$label: FAILED, expected deck '$deck' was not generated"
     printf '%s\t%s\t%s\t%s\t%s\tdeck_missing\t-\t-\t-\n' \
       "$label" "$kr0" "$eps" "$cells" "$rmax" >> "$SUMMARY"
@@ -247,8 +322,34 @@ while read -r label kr0 eps cells rmax nper snaps rest; do
   fi
 
   # A record with fewer than two rows cannot yield a growth rate, and the extractor exits zero when it writes a header and nothing else. Judging the case on the number of rows rather than on that exit status is what stops a run in which the solver never advanced from being recorded as a success.
+  # The advance loop stops when the step count stops changing, which is true of a finished run and equally of one that aborts at the same step on every restart. Completion is therefore judged against the deck: the run is complete when it reached max_step, or when its last snapshot lies within one plot interval of stop_time. Without this, a crashed case with a few rows of record was marked ok and, since its record existed, skipped on every later restart.
+  complete=0
   if (( rows >= 2 )); then
     tfin=$(tail -1 "$record" | awk '{print $1}')
+    complete=$(awk -v f="$RUNROOT/$label/inputs" -v n="$steps" -v t="$tfin" '
+      BEGIN {
+        while ((getline line < f) > 0) {
+          split(line, w, /[ \t=]+/)
+          if (w[1] == "max_step")      ms = w[2]
+          if (w[1] == "stop_time")     st = w[2]
+          if (w[1] == "amr.plot_int")  pi = w[2]
+          if (w[1] == "ns.fixed_dt")   dt = w[2]
+        }
+        ok = 0
+        if (ms != "" && n + 0 >= ms + 0) ok = 1
+        if (st != "" && t + 1.01 * (pi + 0) * (dt + 0) >= st + 0) ok = 1
+        print ok
+      }')
+  fi
+
+  if (( rows >= 2 && complete == 0 )); then
+    # Kept beside the record path for diagnosis, but not under the record name, so that a restart of the sweep resumes this case from its newest checkpoint instead of skipping it. The suffix follows .dat, so that the plotting scripts, which read records/*.dat, never take a partial record for a finished one.
+    mv -f "$record" "${record}.partial"
+    log "$label: INCOMPLETE, stopped at step $steps, t=$tfin, short of the deck's stop_time/max_step; partial record kept as ${record}.partial; see $RUNROOT/$label/solver.err"
+    printf '%s\t%s\t%s\t%s\t%s\tincomplete\t%s\t%s\t-\n' \
+      "$label" "$kr0" "$eps" "$cells" "$rmax" "$steps" "$tfin" >> "$SUMMARY"
+  elif (( rows >= 2 )); then
+    rm -f "${record}.partial"            # superseded by the finished record
     log "$label: complete, $steps steps, $rows snapshots, t=$tfin, record $record"
 
     # The figure data is exported here, while the plotfiles are still present, because this is the only moment at which they are guaranteed to exist. A failure to export is logged and does not fail the case: the growth rate is already secured by the amplitude record, and losing the interface figure of one case is not a reason to mark a completed calculation as failed.
@@ -269,7 +370,8 @@ while read -r label kr0 eps cells rmax nper snaps rest; do
   fi
 done < "$CASEFILE"
 
-failed=$(awk -F'\t' 'NR>1 && $6 != "ok" { n++ } END { print n+0 }' "$SUMMARY")
+failed=$(awk -F'\t' -v s="$SUMMARY_START" \
+           'NR>s && NR>1 && $6 != "ok" { n++ } END { print n+0 }' "$SUMMARY")
 if (( failed > 0 )); then
   log "sweep finished with $failed failed case(s); summary in $SUMMARY"
 else

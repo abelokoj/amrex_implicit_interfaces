@@ -4,16 +4,21 @@ The figure distributed with the archive, `fig4_dispersion`, shows a single measu
 
 Two panels are produced. The upper shows the growth rate against the inviscid and viscous predictions. The lower shows the departure from the viscous prediction as a percentage, which is where the character of the error becomes legible: a discretisation error appears as a roughly constant offset across the band, whereas a mistake in the deck or in the fit window appears as scatter or as a trend that changes sign.
 
-Wavenumbers are recovered from the record labels, which the sweep writes as `disp<NNN>` for the dispersion cases, with the reference case `res08` supplying the point at 0.7. Cases outside the dispersion sweep, such as the amplitude and resolution studies, are ignored.
+Cases are selected by label: the sweep writes `disp<NNN>` for the dispersion cases, and the reference case `res08` supplies the point at 0.7 (see --cases). Cases outside the dispersion sweep, such as the amplitude and resolution studies, are ignored. The wavenumber of each selected case is read from the `kr0` column of runs/summary.tsv, which scripts/run_all.sh writes from the same case file that set up the run, so it cannot disagree with what the solver was given. Only if a case is missing from the summary is the wavenumber decoded from its label, and a warning is printed when that happens. Records that cannot be read are listed in a warning rather than dropped silently.
+
+The fit window is the one shared by every script, transient.choose_window: bounded above by the end of the linear range and below by discarding the fraction --frac of the linear part.
 
 Usage, from the working directory:
 
     python3 plotting/plot_dispersion_sweep.py
     python3 plotting/plot_dispersion_sweep.py --frac 0.6 --outdir figures
+    python3 plotting/plot_dispersion_sweep.py --summary runs/summary.tsv
 """
 
 import argparse
+import csv
 import glob
+import re
 import math
 import os
 import sys
@@ -35,8 +40,43 @@ GUIDE_LW = 0.8
 
 
 
-def kr0_of(label):
-    """Recover the wavenumber a case was run at from its record label."""
+#: Labels of the cases that belong on the dispersion curve, matching full_analysis.txt: the disp<NNN> sweep and the reference case res08. Other cases at the reference wavenumber (the amplitude, resolution and domain studies) are deliberately excluded, since they would stack several points at kr0 = 0.7 that test something else.
+DEFAULT_CASES = r"^(disp\d+|res08)$"
+
+
+def read_summary(path):
+    """Map label to kr0 from the summary that scripts/run_all.sh writes.
+
+    The summary is tab-separated with the header label, kr0, eps, cells, rmax, status, steps, t_final, record. A case that was attempted more than once appears more than once; the last row whose status is ok wins, and failing that the last row of any status, since kr0 is the same either way. A missing file returns an empty mapping, and the caller then falls back to the labels with a warning.
+    """
+    kr0 = {}
+    if not os.path.isfile(path):
+        return kr0
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        if reader.fieldnames is None or "label" not in reader.fieldnames \
+                or "kr0" not in reader.fieldnames:
+            print(f"warning: {path} has no label/kr0 header; ignoring it",
+                  file=sys.stderr)
+            return kr0
+        ok = {}
+        for row in reader:
+            try:
+                value = float(row["kr0"])
+            except (TypeError, ValueError):
+                continue
+            kr0[row["label"]] = value
+            if row.get("status") == "ok":
+                ok[row["label"]] = value
+    kr0.update(ok)
+    return kr0
+
+
+def kr0_from_label(label):
+    """Decode the wavenumber from a record label; the fallback, not the source.
+
+    Used only for a case missing from runs/summary.tsv. The label convention is disp<NNN> for NNN/100, with res08 at the reference value.
+    """
     if label.startswith("disp"):
         digits = "".join(c for c in label[4:] if c.isdigit())
         if digits:
@@ -59,29 +99,62 @@ def fit(t, a, t_min):
     return float(slope), r2
 
 
-def collect(records, frac, t_min_explicit):
-    """Fit every dispersion record, returning wavenumbers, rates and residuals."""
+def collect(records, frac, t_min_explicit, summary=None, cases=DEFAULT_CASES,
+            bound=transient.LINEAR_BOUND):
+    """Fit every dispersion record, returning wavenumbers, rates and residuals.
+
+    Every record that is selected but cannot contribute a point is reported on stderr with the reason, because a dispersion curve silently missing a wavenumber looks complete and is not.
+    """
+    summary = summary or {}
+    pattern = re.compile(cases)
     out = []
+    unreadable, from_label, no_window = [], [], []
     for path in records:
         label = os.path.basename(path)[:-4]
-        kr0 = kr0_of(label)
-        if kr0 is None:
+        if not pattern.match(label):
             continue
+        if label in summary:
+            kr0 = summary[label]
+        else:
+            kr0 = kr0_from_label(label)
+            if kr0 is None:
+                unreadable.append(f"{path} (not in the summary and no "
+                                  "wavenumber in its label)")
+                continue
+            from_label.append(f"{label} -> {kr0:g}")
         try:
-            d = np.loadtxt(path)
-        except Exception:
+            d = np.loadtxt(path, comments="#", ndmin=2)
+        except (OSError, ValueError) as exc:
+            unreadable.append(f"{path} ({exc})")
             continue
-        if d.ndim != 2 or d.shape[0] < 3:
+        if d.shape[1] < 2 or d.shape[0] < 3:
+            unreadable.append(f"{path} ({d.shape[0]} rows, {d.shape[1]} "
+                              "columns; need at least 3 rows of t, a)")
             continue
         t, a = d[:, 0], d[:, 1]
-        t_min = t_min_explicit if t_min_explicit is not None else \
-            t[0] + frac * (t[-1] - t[0])
         # Above kr0 = 1 the mode oscillates rather than growing, so a fitted rate there is not a growth rate and must not be drawn on this curve. Such cases are reported separately by plotting/fit_records.py.
         if dispersion.growth_rate_squared(kr0, 1.0, 1.0, 1.0) < 0.0:
             continue
-        sigma, r2 = fit(t, a, t_min)
+        t_min, t_hi, _nonlinear, note = transient.choose_window(
+            t, a, bound=bound, keep=frac, t_min=t_min_explicit)
+        if note:
+            no_window.append(f"{label}: {note}")
+        inside = t <= t_hi
+        sigma, r2 = fit(t[inside], a[inside], t_min)
         if math.isfinite(sigma):
             out.append((kr0, sigma, r2, label))
+        else:
+            unreadable.append(f"{path} (no finite fit in {t_min:.2f} <= t <= "
+                              f"{t_hi:.2f})")
+    if from_label:
+        print("warning: not found in the summary, wavenumber decoded from the "
+              "label instead: " + ", ".join(from_label), file=sys.stderr)
+    if no_window:
+        print("warning: fit window fallback taken for:\n  "
+              + "\n  ".join(no_window), file=sys.stderr)
+    if unreadable:
+        print(f"warning: {len(unreadable)} record(s) skipped:\n  "
+              + "\n  ".join(unreadable), file=sys.stderr)
     out.sort()
     return out
 
@@ -90,8 +163,20 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="measured dispersion relation")
     ap.add_argument("records", nargs="*",
                     help="record files; defaults to runs/records/*.dat")
-    ap.add_argument("--frac", type=float, default=0.5,
-                    help="fraction of each record discarded as transient")
+    ap.add_argument("--frac", type=float, default=transient.DEFAULT_KEEP,
+                    help="fraction of the linear part of each record "
+                         "discarded as transient (default %(default)s, shared "
+                         "with fit_records.py)")
+    ap.add_argument("--linear-bound", type=float,
+                    default=transient.LINEAR_BOUND, dest="linear_bound",
+                    help="amplitude, as a fraction of r0, beyond which the "
+                         "record is treated as nonlinear and excluded")
+    ap.add_argument("--summary", default="runs/summary.tsv",
+                    help="summary written by scripts/run_all.sh, from which "
+                         "each case's kr0 is read")
+    ap.add_argument("--cases", default=DEFAULT_CASES,
+                    help="regular expression selecting the record labels "
+                         "that belong on the dispersion curve")
     ap.add_argument("--t-min", type=float, default=None,
                     help="explicit start of the fit window, overriding --frac")
     ap.add_argument("--mu", type=float, default=2.0e-2,
@@ -100,7 +185,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     files = args.records or sorted(glob.glob("runs/records/*.dat"))
-    pts = collect(files, args.frac, args.t_min)
+    summary = read_summary(args.summary)
+    if not summary:
+        print(f"warning: no usable summary at {args.summary}; wavenumbers "
+              "will be decoded from the record labels", file=sys.stderr)
+    pts = collect(files, args.frac, args.t_min, summary=summary,
+                  cases=args.cases, bound=args.linear_bound)
     if not pts:
         print("no dispersion records found; expected runs/records/disp*.dat",
               file=sys.stderr)
@@ -149,7 +239,15 @@ def main(argv=None):
         ax2.annotate(rf"mean ${mean_dev:.2f}\,\%$ for $kr_0 \leq 0.7$",
                      xy=(0.04, 0.08), xycoords="axes fraction", fontsize=8)
     ax2.set_xlabel("$k r_0$")
-    ax2.set_ylabel(r"departure from viscous, \%")
+    # Spelled out rather than written as \% outside math mode: cmr10 renders the backslash as a stray opening quote, which is what the earlier label printed.
+    ax2.set_ylabel("departure from viscous (per cent)")
+    # The style sets zero margins, so a point at the extreme of the data would sit on the frame and be half hidden; the range is padded and always includes zero, the reference the panel is read against.
+    finite_dev = dev[np.isfinite(dev)]
+    if finite_dev.size:
+        lo_dev = min(0.0, float(finite_dev.min()))
+        hi_dev = max(0.0, float(finite_dev.max()))
+        pad = 0.15 * max(hi_dev - lo_dev, 1.0)
+        ax2.set_ylim(lo_dev - pad, hi_dev + pad)
     ax2.set_xlim(0.0, max(1.2, float(k.max()) * 1.1))
 
     for ax in (ax1, ax2):

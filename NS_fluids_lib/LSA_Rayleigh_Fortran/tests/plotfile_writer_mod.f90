@@ -18,11 +18,13 @@ module plotfile_writer_mod
 
 contains
 
-   !> Write one plotfile directory containing a single grid.
+   !> Write one plotfile directory.
    !>
-   !> @param path      directory to create, e.g. ".../plt00100" @param data      (nx, ny, ncomp) @param names     component names, size ncomp @param time      simulation time @param step      step number @param prob_lo, prob_hi   domain extent @param big_endian  write big-endian data (to test the swap path)
+   !> @param path      directory to create, e.g. ".../plt00100" @param data      (nx, ny, ncomp) @param names     component names, size ncomp @param time      simulation time @param step      step number @param prob_lo, prob_hi   domain extent @param big_endian  write big-endian data (to test the swap path) @param nsplit  number of boxes the domain is cut into along y (default 1), all stored one after another in one Cell_D file at their own offsets, as an MPI run writes them; this exercises the multi-grid scatter of the reader, which a single box does not @param drop_box  if > 0, leave that box out of Cell_H and the data, so that the boxes no longer cover the domain (to test the coverage check)
+   !>
+   !> The path is quoted for the shell, so that a scratch directory containing a space works; the tests use one deliberately.
    subroutine write_plotfile(path, data, names, time, step, prob_lo, prob_hi, &
-                             coord_sys, big_endian)
+                             coord_sys, big_endian, nsplit, drop_box)
       character(len=*), intent(in) :: path
       real(dp), intent(in) :: data(:,:,:)
       character(len=*), intent(in) :: names(:)
@@ -31,27 +33,41 @@ contains
       real(dp), intent(in) :: prob_lo(2), prob_hi(2)
       integer,  intent(in), optional :: coord_sys
       logical,  intent(in), optional :: big_endian
+      integer,  intent(in), optional :: nsplit, drop_box
 
-      integer :: nx, ny, ncomp, u, i, j, c, cs
+      integer :: nx, ny, ncomp, u, i, j, c, cs, nb, ib, drop, nkept
+      integer :: jlo(64), jhi(64)
       logical :: be
-      character(len=256) :: box, leveldir
+      character(len=256) :: box, leveldir, gbox(64)
       real(dp) :: dx(2)
       real(dp), allocatable :: buf(:)
-      integer(int64) :: hdrlen
+      integer(int64) :: offset(64), pos
 
       nx = size(data, 1); ny = size(data, 2); ncomp = size(data, 3)
       cs = 0
       if (present(coord_sys)) cs = coord_sys
       be = .false.
       if (present(big_endian)) be = big_endian
+      nb = 1
+      if (present(nsplit)) nb = max(1, min(nsplit, ny, 64))
+      drop = 0
+      if (present(drop_box)) drop = drop_box
 
       dx(1) = (prob_hi(1) - prob_lo(1)) / real(nx, dp)
       dx(2) = (prob_hi(2) - prob_lo(2)) / real(ny, dp)
 
-      call execute_command_line('mkdir -p ' // trim(path) // '/Level_0')
+      call execute_command_line("mkdir -p '" // trim(path) // "/Level_0'")
       leveldir = trim(path) // '/Level_0'
 
       write(box, '(a,i0,a,i0,a)') '((0,0) (', nx-1, ',', ny-1, ') (0,0))'
+      nkept = 0
+      do ib = 1, nb
+         jlo(ib) = ((ib - 1) * ny) / nb
+         jhi(ib) = (ib * ny) / nb - 1
+         write(gbox(ib), '(a,i0,a,i0,a,i0,a)') '((0,', jlo(ib), ') (', nx-1, &
+            ',', jhi(ib), ') (0,0))'
+         if (ib /= drop) nkept = nkept + 1
+      end do
 
       ! ---- global Header ------------------------------------------------
       open(newunit=u, file=trim(path)//'/Header', status='replace', &
@@ -72,41 +88,52 @@ contains
       write(u,'(es24.16,1x,es24.16)') dx(1), dx(2) ! cell sizes
       write(u,'(i0)') cs                           ! coord_sys
       write(u,'(i0)') 0                            ! bwidth
-      write(u,'(i0,1x,i0,1x,es24.16)') 0, 1, time  ! level, ngrids, time
+      write(u,'(i0,1x,i0,1x,es24.16)') 0, nkept, time  ! level, ngrids, time
       write(u,'(i0)') step
-      write(u,'(es24.16,1x,es24.16)') prob_lo(1), prob_hi(1)
-      write(u,'(es24.16,1x,es24.16)') prob_lo(2), prob_hi(2)
+      do ib = 1, nb
+         if (ib == drop) cycle
+         write(u,'(es24.16,1x,es24.16)') prob_lo(1), prob_hi(1)
+         write(u,'(es24.16,1x,es24.16)') prob_lo(2) + dx(2)*jlo(ib), &
+                                         prob_lo(2) + dx(2)*(jhi(ib)+1)
+      end do
       write(u,'(a)') 'Level_0/Cell'
       close(u)
 
-      ! ---- FAB data ------------------------------------------------------ ASCII header line, then each component in column-major order.
+      ! ---- FAB data ------------------------------------------------------ One FAB per box, each an ASCII header line then each component in column-major order, all in one file at increasing offsets.
       open(newunit=u, file=trim(leveldir)//'/Cell_D_00000', &
            status='replace', access='stream', form='unformatted', &
            action='write')
-      block
-         character(len=512) :: fabhdr
-         integer :: n
-         if (be) then
-            fabhdr = 'FAB ' // DESC_BE // trim(box)
-         else
-            fabhdr = 'FAB ' // DESC_LE // trim(box)
-         end if
-         n = len_trim(fabhdr)
-         write(fabhdr(n+1:), '(1x,i0)') ncomp
-         n = len_trim(fabhdr)
-         write(u) fabhdr(1:n), char(10)
-         hdrlen = int(n, int64) + 1_int64
-      end block
-
-      allocate(buf(nx*ny))
-      do c = 1, ncomp
-         do j = 1, ny
-            do i = 1, nx
-               buf(i + (j-1)*nx) = data(i, j, c)
+      pos = 0_int64
+      do ib = 1, nb
+         if (ib == drop) cycle
+         offset(ib) = pos
+         block
+            character(len=512) :: fabhdr
+            integer :: n, nloc
+            if (be) then
+               fabhdr = 'FAB ' // DESC_BE // trim(gbox(ib))
+            else
+               fabhdr = 'FAB ' // DESC_LE // trim(gbox(ib))
+            end if
+            n = len_trim(fabhdr)
+            write(fabhdr(n+1:), '(1x,i0)') ncomp
+            n = len_trim(fabhdr)
+            write(u) fabhdr(1:n), char(10)
+            pos = pos + int(n, int64) + 1_int64
+            nloc = nx * (jhi(ib) - jlo(ib) + 1)
+            if (allocated(buf)) deallocate(buf)
+            allocate(buf(nloc))
+            do c = 1, ncomp
+               do j = jlo(ib) + 1, jhi(ib) + 1
+                  do i = 1, nx
+                     buf(i + (j-1-jlo(ib))*nx) = data(i, j, c)
+                  end do
+               end do
+               if (be) call byteswap8_w(buf)
+               write(u) buf
+               pos = pos + int(nloc, int64) * 8_int64
             end do
-         end do
-         if (be) call byteswap8_w(buf)
-         write(u) buf
+         end block
       end do
       close(u)
 
@@ -117,23 +144,32 @@ contains
       write(u,'(i0)') 1                    ! how
       write(u,'(i0)') ncomp
       write(u,'(i0)') 0                    ! nghost
-      write(u,'(a,i0,a)') '(', 1, ' 0'
-      write(u,'(a)') trim(box)
+      write(u,'(a,i0,a)') '(', nkept, ' 0'
+      do ib = 1, nb
+         if (ib /= drop) write(u,'(a)') trim(gbox(ib))
+      end do
       write(u,'(a)') ')'
-      write(u,'(i0)') 1
-      write(u,'(a)') 'FabOnDisk: Cell_D_00000 0'
-      write(u,'(a)') ''
-      write(u,'(i0,a,i0)') 1, ',', ncomp
-      do c = 1, ncomp
-         write(u,'(es24.16,a)', advance='no') minval(data(:,:,c)), ','
+      write(u,'(i0)') nkept
+      do ib = 1, nb
+         if (ib /= drop) write(u,'(a,i0)') 'FabOnDisk: Cell_D_00000 ', &
+            offset(ib)
       end do
       write(u,'(a)') ''
-      write(u,'(a)') ''
-      write(u,'(i0,a,i0)') 1, ',', ncomp
-      do c = 1, ncomp
-         write(u,'(es24.16,a)', advance='no') maxval(data(:,:,c)), ','
+      write(u,'(i0,a,i0)') nkept, ',', ncomp
+      do ib = 1, nkept
+         do c = 1, ncomp
+            write(u,'(es24.16,a)', advance='no') minval(data(:,:,c)), ','
+         end do
+         write(u,'(a)') ''
       end do
       write(u,'(a)') ''
+      write(u,'(i0,a,i0)') nkept, ',', ncomp
+      do ib = 1, nkept
+         do c = 1, ncomp
+            write(u,'(es24.16,a)', advance='no') maxval(data(:,:,c)), ','
+         end do
+         write(u,'(a)') ''
+      end do
       close(u)
    end subroutine write_plotfile
 

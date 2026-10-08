@@ -9,12 +9,31 @@ module testing_mod
    public :: dp
    public :: check, check_close, check_close_rel, check_int, check_str
    public :: check_close_mixed
-   public :: summary, section
+   public :: summary, section, scratch_root
 
    integer, save :: n_pass = 0
    integer, save :: n_fail = 0
 
 contains
+
+   !> Private scratch directory for this test run, created on first use.
+   !>
+   !> Under $TMPDIR when set, else /tmp, and named from the system clock so that two test runs on one shared login node cannot delete or overwrite each other's files, as the former fixed /tmp/lsa_* paths could. The name deliberately contains a space: the production code must cope with paths such as "01 FSU Grad School", and every test that writes plotfiles now proves that it does.
+   function scratch_root() result(path)
+      character(len=:), allocatable :: path
+      character(len=512), save :: root = ''
+      character(len=512) :: tmpdir
+      integer :: tlen, tstat
+      integer(kind=8) :: count
+      if (len_trim(root) == 0) then
+         call get_environment_variable('TMPDIR', tmpdir, tlen, tstat)
+         if (tstat /= 0 .or. tlen == 0) tmpdir = '/tmp'
+         call system_clock(count)
+         write(root, '(a,a,i0)') trim(tmpdir), '/lsa test ', count
+         call execute_command_line("mkdir -p '" // trim(root) // "'")
+      end if
+      path = trim(root)
+   end function scratch_root
 
    subroutine section(name)
       character(len=*), intent(in) :: name

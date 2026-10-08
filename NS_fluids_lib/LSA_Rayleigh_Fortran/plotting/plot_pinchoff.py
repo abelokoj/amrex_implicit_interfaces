@@ -1,4 +1,4 @@
-# !/usr/bin/env python3
+#!/usr/bin/env python3
 """Break-up of the column, and the linear rate extrapolated to it.
 
 The linear analysis returns a growth rate. What a reader wants to know is whether that rate predicts anything, and the most direct test available is the time at which the column breaks. Extrapolating exponential growth from the linear regime to the moment the minimum radius reaches zero gives a predicted break-up time; running the calculation on into the nonlinear regime gives an observed one. The comparison closes the loop between a linear eigenvalue and a physical outcome, and it is the most legible result in the study for an audience that does not work in stability theory.

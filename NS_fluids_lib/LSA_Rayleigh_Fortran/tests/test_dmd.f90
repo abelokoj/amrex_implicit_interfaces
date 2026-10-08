@@ -111,6 +111,70 @@ program test_dmd
    call check_int(ierr, 4, 'rejects non-finite snapshots')
    deallocate(X)
 
+   call section('rank above the numerical rank (former crash)')
+   ! Rank-1 data with an explicit rank of 3 used to divide by a zero singular value; reference LAPACK then stopped the program from inside zgeev.
+   dt = 0.05_dp; nsnap = 40
+   allocate(X(NS, nsnap))
+   do j = 1, nsnap
+      X(:, j) = shp * exp(0.25_dp * real(j-1, dp) * dt)
+   end do
+   call dmd_compute(X, dt, 3, 1.0e-10_dp, res, ierr)
+   call check_int(ierr, 0, 'explicit rank 3 on rank-1 data does not fail')
+   call check_int(res%rank, 1, 'rank is capped at the numerical rank')
+   call check_int(res%rank_requested, 3, 'requested rank is reported')
+   call check_close_rel(leading_growth_rate(res), 0.25_dp, 1.0e-8_dp, &
+                        'and the rate is still recovered')
+   call dmd_free(res)
+   X = 0.0_dp
+   call dmd_compute(X, dt, 0, 1.0e-10_dp, res, ierr)
+   call check_int(ierr, 5, 'all-zero snapshots are rejected, not divided by')
+   call dmd_free(res); deallocate(X)
+
+   call section('zero first snapshot (velocity fields with --skip 0)')
+   ! Q'(0) = 0 exactly, as for twins that both start from rest, followed by a growing mode. Ranking by the first snapshot gave every amplitude zero, so the amplitude filter kept every mode. (With a single mode the zero column does not disturb the eigenvalue, so the planted rate is recovered exactly and the test isolates the ranking.)
+   dt = 0.05_dp; nsnap = 80
+   allocate(X(NS, nsnap))
+   X(:, 1) = 0.0_dp
+   do j = 2, nsnap
+      t = real(j-1, dp) * dt
+      X(:, j) = shp * exp(0.3_dp*t)
+   end do
+   call dmd_compute(X, dt, 0, 1.0e-10_dp, res, ierr)
+   call check_int(ierr, 0, 'dmd_compute succeeds')
+   call check(res%amp_snapshot > 1, 'amplitudes taken from a later snapshot')
+   call check(maxval(res%amplitude) > 0.0_dp, 'amplitudes are not all zero')
+   call check_close_rel(leading_growth_rate(res), 0.3_dp, 1.0e-6_dp, &
+                        'the growing mode is still found')
+   call dmd_free(res); deallocate(X)
+
+   call section('nothing survives the filters')
+   ! A purely oscillatory pair and no stationary mode: the former code returned -huge, which then entered the tables.
+   dt = 0.05_dp; nsnap = 60
+   allocate(X(NS, nsnap))
+   do j = 1, nsnap
+      t = real(j-1, dp) * dt
+      X(:, j) = exp(0.1_dp*t) * (shp*cos(3.0_dp*t) + shp2*sin(3.0_dp*t))
+   end do
+   call dmd_compute(X, dt, 0, 1.0e-10_dp, res, ierr)
+   s = leading_growth_rate(res)
+   call check(s /= s, 'returns NaN when no stationary mode exists')
+   call check_close_rel(leading_growth_rate(res, stationary_only=.false.), &
+                        0.1_dp, 1.0e-6_dp, 'the oscillatory rate is available on request')
+   call dmd_free(res); deallocate(X)
+
+   call section('stationary test is relative as well as absolute')
+   ! A real growing mode whose eigenvalue carries a tiny imaginary part, as noise gives it in practice: |Im| = 5e-5 is above the absolute 1e-6 but far below 1e-3 |Re|.
+   dt = 0.05_dp; nsnap = 60
+   allocate(X(NS, nsnap))
+   do j = 1, nsnap
+      t = real(j-1, dp) * dt
+      X(:, j) = exp(0.3_dp*t) * (shp*cos(5.0e-5_dp*t) + shp2*sin(5.0e-5_dp*t))
+   end do
+   call dmd_compute(X, dt, 0, 1.0e-12_dp, res, ierr)
+   call check_close_rel(leading_growth_rate(res), 0.3_dp, 1.0e-6_dp, &
+                        'a nearly stationary mode is kept')
+   call dmd_free(res); deallocate(X)
+
    call section('synthetic Rayleigh-Plateau signal')
    ! Plant the exact inviscid growth rate for k r0 = 0.7 in a stationary sinusoidal interface mode, plus faster-decaying contamination.
    sexact = growth_rate(0.7_dp, 1.0_dp, 1.0_dp, 1.0_dp)

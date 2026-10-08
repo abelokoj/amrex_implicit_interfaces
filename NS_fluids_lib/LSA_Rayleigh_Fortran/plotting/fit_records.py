@@ -2,12 +2,12 @@
 
 The sweep writes one record per case, holding time, interface mode amplitude and mean radius. This reads those records and reports, for each case, the fitted growth rate over a window, the coefficient of determination, the drift of the mean radius, and the departure from the inviscid and viscous predictions. It reads plain text only, so it runs on a login node or a workstation without the plotfiles and without yt.
 
-The window matters more than anything else in this file. A fit over the whole record includes the startup transient and returns a substantial underestimate, so the default excludes the first half of the record and the value of t_min actually used is reported alongside every rate. Where a record is short, as in the amplitude sweep, the fraction retained is the same but the absolute window is shorter.
+The window matters more than anything else in this file. A fit over the whole record includes the startup transient and returns a substantial underestimate, so the default excludes the first half of the linear part of the record (transient.DEFAULT_KEEP, shared with every other script that fits a rate) and the value of t_min actually used is reported alongside every rate. Where a record is short, as in the amplitude sweep, the fraction retained is the same but the absolute window is shorter. When no sound window exists the fallback taken is printed beneath the table rather than applied silently.
 
 Usage, from the working directory:
 
     python3 plotting/fit_records.py                         # every record
-    python3 plotting/fit_records.py --frac 0.6              # keep the last 40 per cent
+    python3 plotting/fit_records.py --frac 0.6              # discard 60 per cent of the linear part
     python3 plotting/fit_records.py --t-min 4.0             # an explicit window
     python3 plotting/fit_records.py runs/records/res08.dat  # named records only
 """
@@ -34,12 +34,11 @@ try:
 except ImportError:
     HAVE_REPORT = False
 
-try:
-    import transient
-    HAVE_TRANSIENT = True
-except ImportError:
-    # The two-sided window needs SciPy for the transient fit. Without it the older one-sided rule is used and the note column says nothing about nonlinearity, which is worse but still runs.
-    HAVE_TRANSIENT = False
+# transient imports SciPy only inside the transient fit, so the window rule shared by every script is always available; only the transient-corrected rate below needs SciPy, and assess() reports rather than raises when the fit cannot be made.
+import transient  # noqa: E402
+
+#: Columns written by bin/dump_amplitude: time, interface mode amplitude, mean radius.
+N_COLUMNS = 3
 
 
 def kr0_of(label, override=None):
@@ -74,8 +73,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="growth rates from amplitude records")
     ap.add_argument("records", nargs="*",
                     help="record files; defaults to runs/records/*.dat")
-    ap.add_argument("--frac", type=float, default=0.5,
-                    help="fraction of the record to discard as transient")
+    ap.add_argument("--frac", type=float, default=transient.DEFAULT_KEEP,
+                    help="fraction of the linear part of each record to "
+                         "discard as transient (default %(default)s, shared "
+                         "with the plotting scripts)")
     ap.add_argument("--t-min", type=float, default=None,
                     help="explicit start of the fit window, overriding --frac")
     ap.add_argument("--r0", type=float, default=1.0,
@@ -89,7 +90,9 @@ def main(argv=None):
                          "record is treated as nonlinear and excluded")
     ap.add_argument("--surface-tension", type=float, default=1.0)
     ap.add_argument("--rho", type=float, default=1.0)
-    ap.add_argument("--mu", type=float, default=2.0e-2)
+    ap.add_argument("--mu", type=float, default=2.0e-2,
+                    help="dynamic viscosity of the liquid, for the exact "
+                         "viscous prediction")
     args = ap.parse_args(argv)
 
     files = args.records or sorted(glob.glob("runs/records/*.dat"))
@@ -97,58 +100,72 @@ def main(argv=None):
         print("no records found under runs/records/", file=sys.stderr)
         return 1
 
+    bound = (args.linear_bound if args.linear_bound is not None
+             else transient.LINEAR_BOUND)
+
     rows = []
+    warnings = []
     for path in files:
         label = os.path.basename(path)[:-4]
+        # Only the failures that a damaged or unfinished record actually produces are caught: a missing or unreadable file (OSError) and text that is not a numeric table (ValueError). Anything else is a bug in this script and should surface as one rather than as a row saying "unreadable".
         try:
-            d = np.loadtxt(path)
-        except Exception as exc:
-            rows.append([label, "-", "unreadable", "-", "-", "-", str(exc)[:20]])
+            d = np.loadtxt(path, comments="#", ndmin=2)
+        except (OSError, ValueError) as exc:
+            rows.append([label, "-", "unreadable", "-", "-", "-", "-", "-",
+                         "see below"])
+            warnings.append(f"{label}: could not be read as a numeric table "
+                            f"({exc})")
             continue
-        if d.ndim != 2 or d.shape[0] < 3:
-            rows.append([label, "-", f"{d.shape[0] if d.ndim else 0} rows",
-                         "-", "-", "-", "too short"])
+        if d.shape[1] < N_COLUMNS:
+            rows.append([label, "-", "bad columns", "-", "-", "-", "-", "-",
+                         "see below"])
+            warnings.append(f"{label}: expected {N_COLUMNS} columns (time, "
+                            f"amplitude, mean radius) as written by "
+                            f"bin/dump_amplitude, found {d.shape[1]}")
+            continue
+        if d.shape[0] < 3:
+            rows.append([label, "-", f"{d.shape[0]} rows", "-", "-", "-",
+                         "-", "-", "too short"])
             continue
 
         t, a, r = d[:, 0], d[:, 1], d[:, 2]
         kr0 = kr0_of(label, args.kr0)
 
-        # The window is bounded on both sides. Its upper limit is where the amplitude leaves the linear range, because a fit that straddles break-up describes neither regime; its lower limit is placed inside the linear part rather than as a fraction of the whole record, since a run carried well past linearity has a large fraction of its record in the wreckage. An explicit --t-min still overrides the lower bound.
-        t_hi = t[-1]
-        nonlinear = False
-        if HAVE_TRANSIENT:
-            bound = (args.linear_bound if args.linear_bound is not None
-                     else transient.LINEAR_BOUND)
-            lo, t_hi, nonlinear, _wide = transient.select_window(
-                t, a, r0=args.r0, bound=bound, keep=args.frac)
-            t_min = args.t_min if args.t_min is not None else lo
-        else:
-            t_min = args.t_min if args.t_min is not None else \
-                t[0] + args.frac * (t[-1] - t[0])
+        # The window is bounded on both sides. Its upper limit is where the amplitude leaves the linear range, because a fit that straddles break-up describes neither regime; its lower limit is placed inside the linear part rather than as a fraction of the whole record, since a run carried well past linearity has a large fraction of its record in the wreckage. An explicit --t-min still overrides the lower bound. The rule and its fallbacks live in transient.choose_window so that every script applies the same one.
+        t_min, t_hi, nonlinear, window_note = transient.choose_window(
+            t, a, r0=args.r0, bound=bound, keep=args.frac, t_min=args.t_min)
+        if window_note:
+            warnings.append(f"{label}: {window_note}")
 
         window = (t >= t_min) & (t <= t_hi)
         sigma, r2, n = fit(t[window], a[window], t_min)
 
         # Corrected for the transient still present at the end of the linear window. Where the amplitude leaves the linear range before the transient decays, no window is clean and this extrapolation is the only defensible estimate; it is reported alongside the direct fit rather than in place of it.
-        sigma_corrected = float("nan")
-        if HAVE_TRANSIENT:
-            verdict = transient.assess(t, a, r0=args.r0,
-                                       bound=(args.linear_bound
-                                              if args.linear_bound is not None
-                                              else transient.LINEAR_BOUND))
-            sigma_corrected = verdict.get("sigma_inf", float("nan"))
+        verdict = transient.assess(t, a, r0=args.r0, bound=bound)
+        sigma_corrected = verdict.get("sigma_inf", float("nan"))
 
-        drift = (r.max() - r.min()) / r.mean() if r.mean() != 0 else float("nan")
+        # bin/dump_amplitude writes -1 where no interface was found, so negative and non-finite mean radii are missing values, not radii, and are excluded before the drift is measured.
+        r_ok = r[np.isfinite(r) & (r > 0.0)]
+        drift = ((r_ok.max() - r_ok.min()) / r_ok.mean() if r_ok.size >= 2
+                 else float("nan"))
 
         stable = False
         period = float("nan")
+        vis = float("nan")
         if HAVE_DISPERSION:
-            inv = dispersion.growth_rate(kr0, r0=args.r0,
-                                         sigma=args.surface_tension, rho=args.rho)
+            # dispersion takes the dimensional wavenumber k and forms k*r0 itself, so kr0 is divided by r0 here, as run_lsa._theory does. Passing kr0 directly applied r0 twice and was wrong for any r0 other than 1.
+            k = kr0 / args.r0
+            inv = float(dispersion.growth_rate(k, r0=args.r0,
+                                               sigma=args.surface_tension,
+                                               rho=args.rho))
+            # The exact viscous root is the appropriate reference at the finite Ohnesorge number of the decks; the inviscid rate is only an upper bound. The quadratic approximation is used only if an older dispersion module lacks the exact solver.
+            viscous_fn = getattr(dispersion, "growth_rate_viscous_exact",
+                                 dispersion.growth_rate_viscous)
+            vis = float(viscous_fn(k, r0=args.r0, sigma=args.surface_tension,
+                                   rho=args.rho, mu=args.mu))
             # Above kr0 = 1 the squared growth rate is negative, so the mode does not decay exponentially but oscillates. A log-linear fit of an oscillation is meaningless, and reporting one invites the reader to compare a number against a theory that does not predict it, so the period is reported instead.
-            s2q = dispersion.growth_rate_squared(kr0, r0=args.r0,
-                                                 sigma=args.surface_tension,
-                                                 rho=args.rho)
+            s2q = float(dispersion.growth_rate_squared(
+                k, r0=args.r0, sigma=args.surface_tension, rho=args.rho))
             if s2q < 0.0:
                 stable = True
                 omega = math.sqrt(-s2q)
@@ -158,6 +175,8 @@ def main(argv=None):
 
         dev = (sigma - inv) / inv * 100.0 if inv and math.isfinite(inv) \
             and inv != 0 else float("nan")
+        dev_vis = (sigma - vis) / vis * 100.0 if math.isfinite(vis) \
+            and vis > 0 else float("nan")
 
         note = ""
         if stable:
@@ -166,7 +185,7 @@ def main(argv=None):
             note = (f"stable: oscillates, T={period:.2f}, "
                     f"record spans {span:.2f} T, a_end/a_0={ratio:.3f}")
             rows.append([label, f"{kr0:.2f}", "oscillatory", "-", "0 (stable)",
-                         "-", note])
+                         "-", "0 (stable)", "-", note])
             continue
         if label.endswith(".base"):
             # The unperturbed twin carries no imposed mode, so its amplitude is discretisation noise and a fitted rate is meaningless. It is reported because the amplitude itself is the useful quantity: it bounds the noise floor against which every perturbed case is measured.
@@ -187,18 +206,27 @@ def main(argv=None):
         rows.append([label, f"{kr0:.2f}", f"{sigma:.6f}", f"{r2:.5f}",
                      f"{inv:.6f}" if math.isfinite(inv) else "-",
                      f"{dev:+.2f} %" if math.isfinite(dev) else "-",
-                     note or f"t>{t_min:.2f}, n={n}"])
+                     f"{vis:.6f}" if math.isfinite(vis) else "-",
+                     f"{dev_vis:+.2f} %" if math.isfinite(dev_vis) else "-",
+                     note or f"{t_min:.2f}<t<{t_hi:.2f}, n={n}"])
 
-    headers = ["case", "k r0", "sigma", "r^2", "inviscid", "departure", "note"]
+    headers = ["case", "k r0", "sigma", "r^2", "inviscid", "vs inviscid",
+               f"viscous (mu={args.mu:g})", "vs viscous", "note"]
     if HAVE_REPORT:
         print(report.table(rows, headers,
                            colalign=["left", "right", "right", "right",
-                                     "right", "right", "left"],
+                                     "right", "right", "right", "right",
+                                     "left"],
                            title="Growth rates fitted to the amplitude records"))
     else:
         print("  ".join(headers))
         for row in rows:
             print("  ".join(str(c) for c in row))
+    # Printed after the table rather than inside it, so that the reasons are readable in full; a rate whose case appears here came from a fallback window or was not fitted at all.
+    if warnings:
+        print("\nwarnings:", file=sys.stderr)
+        for line in warnings:
+            print(f"  {line}", file=sys.stderr)
     return 0
 
 
