@@ -29,6 +29,21 @@ implicit none
 
 real(amrex_real) :: DEF_VAPOR_GAMMA
 
+! Broadband interface perturbation for the linear stability analysis
+! (probtype=41, axis_dir=4). The interface is r = xblob + radblob*P(z), with
+!  radblob3 = 0 (default): P = sin(2 pi z/yblob), a single mode as before;
+!  radblob3 = N >= 1: P = sum_{n=1..N} sin(2 pi n z/yblob + n*golden angle);
+!  radblob3 = -N <= -1: P = sum_{j=1..N} w_j sin(2 pi n_j z/yblob + phi_j),
+!   the N rows "n_j w_j phi_j" (phi_j in radians) read from the file
+!   broadband_modes.txt in the run folder; blank lines and lines that
+!   start with # are skipped.
+! yblob is then the axial length of the box, and radblob scales every
+! mode, so the unperturbed twin run sets radblob=0 and keeps the rest.
+integer :: bb_nmodes=0
+integer, allocatable :: bb_mode(:)
+real(amrex_real), allocatable :: bb_weight(:)
+real(amrex_real), allocatable :: bb_phase(:)
+
 contains
 
 subroutine pipedist(x,y,z,dist,nmat)
@@ -43,6 +58,8 @@ real(amrex_real), INTENT(in) :: x,y,z
 real(amrex_real) ht,rr
 real(amrex_real) pipexlo,pipexhi
 integer im_solid_pipe
+real(amrex_real) pert_sum
+integer imode_bb
 
 if (SDIM.eq.2) then
  if (abs(z-y).le.EPS2) then
@@ -127,7 +144,29 @@ else if ((axis_dir.eq.1).or. &
 
 else if (axis_dir.eq.4) then
 
- dist(1)=-abs(x)+xblob+radblob*sin(two*Pi*y/yblob)
+ if (radblob3.ge.half) then
+  ! nint(radblob3) harmonics of the box, phases spread by the golden angle
+  pert_sum=zero
+  do imode_bb=1,nint(radblob3)
+   pert_sum=pert_sum+ &
+    sin(two*Pi*imode_bb*y/yblob+imode_bb*2.399963229728653d0)
+  enddo
+  dist(1)=-abs(x)+xblob+radblob*pert_sum
+ else if (radblob3.le.-half) then
+  ! modes of broadband_modes.txt (read in INIT_MITSUHIRO_PIPE_MODULE)
+  if (bb_nmodes.ne.nint(-radblob3)) then
+   print *,"pipedist: broadband_modes.txt not read: ",bb_nmodes,radblob3
+   stop
+  endif
+  pert_sum=zero
+  do imode_bb=1,bb_nmodes
+   pert_sum=pert_sum+bb_weight(imode_bb)* &
+    sin(two*Pi*bb_mode(imode_bb)*y/yblob+bb_phase(imode_bb))
+  enddo
+  dist(1)=-abs(x)+xblob+radblob*pert_sum
+ else
+  dist(1)=-abs(x)+xblob+radblob*sin(two*Pi*y/yblob)
+ endif
 
 else if (axis_dir.eq.5) then ! all gas
 
@@ -478,9 +517,52 @@ end subroutine MITSUHIRO_PIPE_CFL_HELPER
 
   ! do any initial preparation needed
 subroutine INIT_MITSUHIRO_PIPE_MODULE()
+use probcommon_module
 IMPLICIT NONE
 
+integer :: bb_unit,ios,nrows,imode
+character(len=512) :: line
+
   DEF_VAPOR_GAMMA =  1.666666667D0
+
+  ! called again on a restart: start from an empty table
+  if (allocated(bb_mode)) deallocate(bb_mode)
+  if (allocated(bb_weight)) deallocate(bb_weight)
+  if (allocated(bb_phase)) deallocate(bb_phase)
+  bb_nmodes=0
+
+  if ((probtype.eq.41).and.(axis_dir.eq.4).and. &
+      (radblob3.le.-half)) then
+   nrows=nint(-radblob3)
+   allocate(bb_mode(nrows))
+   allocate(bb_weight(nrows))
+   allocate(bb_phase(nrows))
+   open(newunit=bb_unit,file='broadband_modes.txt',status='old', &
+        action='read',iostat=ios)
+   if (ios.ne.0) then
+    print *,"radblob3<0 needs broadband_modes.txt in the run folder"
+    stop
+   endif
+   imode=0
+   do while (imode.lt.nrows)
+    read(bb_unit,'(A)',iostat=ios) line
+    if (ios.ne.0) then
+     print *,"broadband_modes.txt: expected ",nrows," modes, found ",imode
+     stop
+    endif
+    line=adjustl(line)
+    if (len_trim(line).eq.0) cycle
+    if (line(1:1).eq.'#') cycle
+    imode=imode+1
+    read(line,*,iostat=ios) bb_mode(imode),bb_weight(imode),bb_phase(imode)
+    if ((ios.ne.0).or.(bb_mode(imode).lt.1)) then
+     print *,"broadband_modes.txt: bad row ",imode,": ",trim(line)
+     stop
+    endif
+   enddo
+   close(bb_unit)
+   bb_nmodes=nrows
+  endif
 
 return
 end subroutine INIT_MITSUHIRO_PIPE_MODULE
