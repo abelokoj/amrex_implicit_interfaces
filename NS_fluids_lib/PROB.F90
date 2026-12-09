@@ -8085,7 +8085,9 @@ real(amrex_real) costheta, eps, dis, mag, phimin, tmp(3), tmp1(3), &
         if (vfrac(1).gt.zero) then
           ! this is plug flow
          vel(SDIM)=advbot
-         if (1.eq.0) then
+          ! radblob8>0: Poiseuille exit profile of mean velocity advbot
+          ! (the profile of a long nozzle)
+         if (radblob8.gt.zero) then
           ! u=A(1-(r/r0)^2)  uavg=A(r^2/2-r^4/4 (1/r0^2)) |_0^r0 /
           !                       r^2/2 |_0^r0 =
           ! A(r0^2/2-r0^2/4)/r0^2/2 = A/2
@@ -15985,6 +15987,17 @@ real(amrex_real) costheta, eps, dis, mag, phimin, tmp(3), tmp1(3), &
              endif
             else if ((probtype.eq.53).or.(probtype.eq.537)) then  ! ylo, vely 2D
              call get_jetbend_velocity(xsten,nhalf,dx,bfact,velcell)
+              ! linear stability (twin runs): xblob6.ne.0 multiplies the
+              ! inflow by 1+xblob6*exp(-((t-yblob6)/zblob6)^2), a short
+              ! pulse at t=yblob6 of width zblob6; xblob6=0 is the twin.
+             if ((probtype.eq.53).and.(xblob6.ne.zero)) then
+              if (zblob6.le.zero) then
+               print *,"inflow pulse needs zblob6>0: ",zblob6
+               stop
+              endif
+              velcell(veldir)=velcell(veldir)* &
+               (one+xblob6*exp(-((time-yblob6)/zblob6)**2))
+             endif
             else if ((probtype.eq.538).or.(probtype.eq.541)) then  ! ylo, vely
              call get_jetbend_velocity(xsten,nhalf,dx,bfact,velcell)
             else if (probtype.eq.539) then  ! ylo, vely - velbc_override
