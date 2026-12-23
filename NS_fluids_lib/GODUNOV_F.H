@@ -746,6 +746,7 @@ extern "C"
      int* num_divu_outer_sweeps,
      int* material_conservation_form,
      int* EILE_flag,
+     int* momentum_axial_slope,
      int* dir_counter,
      int* normdir,
      const int* tilelo,const int* tilehi,

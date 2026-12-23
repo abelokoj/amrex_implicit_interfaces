@@ -13428,6 +13428,7 @@ stop
        num_divu_outer_sweeps, &
        material_conservation_form, &
        EILE_flag, &
+       momentum_axial_slope, & ! 1=>linear axial slope for the velocity
        dir_counter, &
        normdir, &
        tilelo,tilehi, &
@@ -13510,6 +13511,7 @@ stop
       integer, INTENT(in) :: divu_outer_sweeps
       integer, INTENT(in) :: num_divu_outer_sweeps
       integer, INTENT(in) :: EILE_flag
+      integer, INTENT(in) :: momentum_axial_slope
       real(amrex_real), INTENT(in) :: cur_time
       real(amrex_real), INTENT(in) :: passive_veltime
       integer, INTENT(in) :: dir_counter
@@ -14211,8 +14213,10 @@ stop
       call checkbound_array1(fablo,fabhi,ymac_new_ptr,0,1)
       call checkbound_array1(fablo,fabhi,zmac_new_ptr,0,SDIM-1)
 
-      call checkbound_array1(fablo,fabhi,xmac_old_ptr,ngrow,0)
-      call checkbound_array1(fablo,fabhi,ymac_old_ptr,ngrow,1)
+      call checkbound_array1(fablo,fabhi,xmac_old_ptr, &
+        ngrow+momentum_axial_slope,0)
+      call checkbound_array1(fablo,fabhi,ymac_old_ptr, &
+        ngrow+momentum_axial_slope,1)
       call checkbound_array1(fablo,fabhi,zmac_old_ptr,ngrow,SDIM-1)
 
       if (nc_conserve.ne.CISLCOMP_CONS_NCOMP*ENUM_NUM_REFINE_DENSITY_TYPE) then
@@ -15126,6 +15130,28 @@ stop
                donate_data= &
                 conserve(D_DECL(idonate,jdonate,kdonate), &
                  fine_offset+veldir)
+                ! Without this term the departure region has the constant velocity
+                ! of the donor cell, and an axial velocity U adds the viscosity
+                ! |U| dx (1-|U| dt/dx)/2 to the axial direction. The slope is not
+                ! limited, so that the step stays linear in the velocity. The
+                ! radial sweep has no slope because the velocity gradient jumps
+                ! across the interface.
+#if (AMREX_SPACEDIM==2)
+               if ((momentum_axial_slope.eq.1).and.(normdir.eq.1)) then
+                if (veldir.eq.1) then
+                 donate_data=donate_data+half* &
+                  (xmac_old(idonate+ifine_stencil,jdonate+1)- &
+                   xmac_old(idonate+ifine_stencil,jdonate-1))* &
+                  (multi_cen_grid(2,im)-xsten_recon(0,2))/dx(2)
+                else
+                 donate_data=donate_data+half* &
+                  (ymac_old(idonate,jdonate+jfine_stencil+1)- &
+                   ymac_old(idonate,jdonate+jfine_stencil-1))* &
+                  (multi_cen_grid(2,im)- &
+                   xsten_recon(2*jfine_stencil-1,2))/dx(2)
+                endif
+               endif
+#endif
                mom2(veldir)=multi_volume_grid(im)*massdepart_mom*donate_data
               enddo  ! veldir=1..sdim (velocity)
 
