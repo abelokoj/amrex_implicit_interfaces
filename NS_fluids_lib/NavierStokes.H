@@ -2295,6 +2295,8 @@ protected:
      // 2=always EI (not allowed)  
      // 3=always LE (not allowed)
     static int EILE_flag; 
+    // 1=>linear axial slope for the velocity in the advection step (RZ)
+    static int momentum_axial_slope; 
     static int krylov_subspace_max_num_outer_iter;
     static Real projection_pressure_scale;
     static Real projection_velocity_scale;

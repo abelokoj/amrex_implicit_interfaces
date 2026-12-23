@@ -555,6 +555,7 @@ Real NavierStokes::twall=0.1;
 // 2=always EI (not allowed)  
 // 3=always LE (not allowed)
 int NavierStokes::EILE_flag=1;
+int NavierStokes::momentum_axial_slope=0;
 
 int  NavierStokes::krylov_subspace_max_num_outer_iter=60;
 Real NavierStokes::projection_pressure_scale=1.0;
@@ -3898,6 +3899,10 @@ NavierStokes::read_params ()
 
     pp.queryAdd("krylov_subspace_max_num_outer_iter",krylov_subspace_max_num_outer_iter);
 
+    pp.queryAdd("momentum_axial_slope",momentum_axial_slope);
+    if ((momentum_axial_slope!=0)&&(momentum_axial_slope!=1))
+     amrex::Error("momentum_axial_slope must be 0 or 1");
+
     pp.queryAdd("EILE_flag",EILE_flag);
 
     if (EILE_flag==1) {
@@ -6632,6 +6637,8 @@ NavierStokes::read_params ()
      std::cout << "slipcoeff " << slipcoeff << '\n';
 
      std::cout << "EILE_flag " << EILE_flag << '\n';
+     std::cout << "momentum_axial_slope " << 
+       momentum_axial_slope << '\n';
 
      std::cout << "ractive " << ractive << '\n';
      std::cout << "ractivex " << ractivex << '\n';
@@ -20518,7 +20525,9 @@ NavierStokes::split_scalar_advection() {
   if (cell_centered_incompressible==0) {
 
    for (int dir=0;dir<AMREX_SPACEDIM;dir++) {
-    getStateMAC_localMF(UMACOLD_MF+dir,ngrow,dir,advect_time_slab);
+     // the slope at a donor cell in the 2nd ghost layer needs a 3rd layer.
+    getStateMAC_localMF(UMACOLD_MF+dir,ngrow+momentum_axial_slope,
+      dir,advect_time_slab);
    } // dir = 0..sdim-1
 
    //ngrow=2
@@ -20849,6 +20858,7 @@ NavierStokes::split_scalar_advection() {
       &num_divu_outer_sweeps,
       material_conservation_form.dataPtr(),
       &EILE_flag,
+      &momentum_axial_slope,
       &dir_absolute_direct_split,
       &normdir_here,
       tilelo,tilehi,
